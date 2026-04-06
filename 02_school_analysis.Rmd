@@ -1,0 +1,2923 @@
+---
+title: "ELAandSchool"
+author: "Dhatsayini Rattambige"
+date: "2026-04-01"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This analysis tests whether school connectedness and school environment moderate the relationship between childhood adversities and alcohol expectancies in alcohol-naïve adolescents, following the OSF preregistration.
+
+## Overview
+
+This script runs the school connectedness moderation analyses following the OSF
+preregistration.
+
+Three research questions are addressed:
+
+- **RQ1:** Does school connectedness moderate the ELA to alcohol expectancy pathway?
+- **RQ2:** Does school environment moderate the ELA to alcohol expectancy pathway?
+- **RQ3:** Does the timing of school connectedness (T1 vs T3) matter?
+
+**Prerequisite:** Run `01_school_connectedness.Rmd` first, and ensure you have
+the output files from Study 3 (ela_analysis_ready.csv, abcd_updated_control_variables.csv,
+abcd_alcohol_expectancies_t4_alcohol_naive.csv).
+
+## Script order
+
+1. `01_school_connectedness.Rmd`
+2. `02_school_analysis.Rmd` <- YOU ARE HERE
+
+---
+
+```{r analysis summary}
+# School Connectedness and Environment as Moderators of Adversity Effects on Alcohol Expectancies
+
+This analysis tests whether school connectedness and school environment moderate the relationship between childhood adversities and alcohol expectancies in alcohol-naïve adolescents, following the OSF preregistration.
+```
+
+```{r load-packages}
+library(tidyverse)
+library(readr)
+library(lavaan)
+library(broom)
+library(knitr)
+library(kableExtra)
+library(interactions)
+library(ggplot2)
+library(psych)
+library(Hmisc)
+
+cat("=== SCHOOL FACTORS MODERATION ANALYSIS ===\n")
+cat("Research Questions: RQ1 (Connectedness), RQ2 (Environment), RQ3 (Timing)\n\n")
+```
+
+```{r load-data}
+cat("=== Loading Data ===\n")
+
+ela_data <- read_csv("ela_analysis_ready.csv")
+expectancy_data <- read_csv("abcd_alcohol_expectancies_t4_alcohol_naive.csv")
+control_data <- read_csv("abcd_updated_control_variables.csv")
+school_t1_data <- read_csv("school_constructs_t1_standard.csv")
+school_t3_data <- read_csv("school_constructs_t3_standard.csv")
+
+cat("Loaded successfully\n")
+cat("School T1 columns:", paste(names(school_t1_data), collapse = ", "), "\n")
+cat("School T3 columns:", paste(names(school_t3_data), collapse = ", "), "\n\n")
+```
+
+```{r missingness calculations}
+# =============================================================================
+# SCHOOL MODERATION ANALYSIS - MISSING DATA AND SAMPLE CREATION
+# =============================================================================
+
+cat("\n=== SCHOOL MODERATION: SAMPLE CREATION WITH MISSING DATA TRACKING ===\n")
+
+# Load ALL school data files
+school_conn_t1_data <- read_csv("school_connectedness_t1_standard.csv")
+school_conn_t3_data <- read_csv("school_connectedness_t3_standard.csv")
+school_env_t1_data <- read_csv("school_environment_t1_standard.csv")
+school_env_t3_data <- read_csv("school_environment_t3_standard.csv")
+
+cat("School dataset sizes:\n")
+cat("  School Connectedness T1:", nrow(school_conn_t1_data), "\n")
+cat("  School Connectedness T3:", nrow(school_conn_t3_data), "\n")
+cat("  School Environment T1:", nrow(school_env_t1_data), "\n")
+cat("  School Environment T3:", nrow(school_env_t3_data), "\n\n")
+
+# Step 1-4: Same as before
+step1_school <- expectancy_data
+n1_school <- nrow(step1_school)
+cat("Step 1 - Starting with alcohol-naive T4 expectancy data:", n1_school, "\n")
+
+step2_school <- step1_school %>%
+  filter(!is.na(global_positive_expectancy) & !is.na(global_negative_expectancy))
+n2_school <- nrow(step2_school)
+cat("Step 2 - Complete T4 expectancies:", n2_school, "(excluded:", n1_school-n2_school, ")\n")
+
+step3_school <- step2_school %>%
+  inner_join(ela_data, by = "src_subject_id")
+n3_school <- nrow(step3_school)
+cat("Step 3 - With ELA data:", n3_school, "(excluded:", n2_school-n3_school, ")\n")
+
+step4_school <- step3_school %>%
+  inner_join(control_data, by = "src_subject_id")
+n4_school <- nrow(step4_school)
+cat("Step 4 - With control data:", n4_school, "(excluded:", n3_school-n4_school, ")\n")
+
+# Step 5: Join ALL school data (LEFT JOIN)
+step5_school <- step4_school %>%
+  left_join(school_conn_t1_data, by = "src_subject_id") %>%
+  left_join(school_conn_t3_data, by = "src_subject_id") %>%
+  left_join(school_env_t1_data, by = "src_subject_id") %>%
+  left_join(school_env_t3_data, by = "src_subject_id")
+n5_school <- nrow(step5_school)
+cat("Step 5 - With school data (left join):", n5_school, "(excluded:", n4_school-n5_school, ")\n")
+
+# Step 6: Create dummy variables and filter demographics
+step6_school <- step5_school %>%
+  mutate(
+    age_t4_years = coalesce(age_t4_years.x, age_t4_years.y),
+    adv_single = ifelse(adversity_category == 1, 1, 0),
+    adv_multiple = ifelse(adversity_category == 2, 1, 0),
+    sex_female = ifelse(sex == "Female", 1, 0)
+  ) %>%
+  filter(
+    !is.na(age_t4_years) & !is.na(sex),
+    !is.na(adversity_category)
+  )
+n6_school <- nrow(step6_school)
+cat("Step 6 - Complete required variables:", n6_school, "(excluded:", n5_school-n6_school, ")\n")
+
+# =============================================================================
+# MISSING DATA DIAGNOSTICS
+# =============================================================================
+
+cat("\n=== SCHOOL VARIABLE MISSINGNESS DIAGNOSTICS ===\n")
+
+school_missing_detail <- step6_school %>%
+  summarise(
+    n_eligible = n(),
+    # T1 missingness
+    miss_conn_t1 = sum(is.na(school_connectedness_t1)),
+    pct_miss_conn_t1 = 100 * mean(is.na(school_connectedness_t1)),
+    miss_env_t1 = sum(is.na(school_environment_t1)),
+    pct_miss_env_t1 = 100 * mean(is.na(school_environment_t1)),
+    miss_any_t1 = sum(is.na(school_connectedness_t1) | is.na(school_environment_t1)),
+    pct_miss_any_t1 = 100 * mean(is.na(school_connectedness_t1) | is.na(school_environment_t1)),
+    # T3 missingness
+    miss_conn_t3 = sum(is.na(school_connectedness_t3)),
+    pct_miss_conn_t3 = 100 * mean(is.na(school_connectedness_t3)),
+    miss_env_t3 = sum(is.na(school_environment_t3)),
+    pct_miss_env_t3 = 100 * mean(is.na(school_environment_t3)),
+    miss_any_t3 = sum(is.na(school_connectedness_t3) | is.na(school_environment_t3)),
+    pct_miss_any_t3 = 100 * mean(is.na(school_connectedness_t3) | is.na(school_environment_t3)),
+    # Both timepoints
+    miss_both_timepoints = sum(
+      (is.na(school_connectedness_t1) | is.na(school_environment_t1)) &
+      (is.na(school_connectedness_t3) | is.na(school_environment_t3))
+    ),
+    pct_miss_both = 100 * mean(
+      (is.na(school_connectedness_t1) | is.na(school_environment_t1)) &
+      (is.na(school_connectedness_t3) | is.na(school_environment_t3))
+    ),
+    # Complete on all
+    complete_all_school = sum(
+      !is.na(school_connectedness_t1) & !is.na(school_environment_t1) &
+      !is.na(school_connectedness_t3) & !is.na(school_environment_t3)
+    ),
+    pct_complete_all = 100 * mean(
+      !is.na(school_connectedness_t1) & !is.na(school_environment_t1) &
+      !is.na(school_connectedness_t3) & !is.na(school_environment_t3)
+    )
+  )
+
+cat("\nSchool variable missingness breakdown:\n")
+print(t(school_missing_detail))
+
+# Differential missingness by adversity
+cat("\n=== DIFFERENTIAL MISSINGNESS BY ADVERSITY ===\n")
+
+mar_test <- step6_school %>%
+  mutate(
+    missing_school_t1 = is.na(school_connectedness_t1) | is.na(school_environment_t1),
+    missing_school_t3 = is.na(school_connectedness_t3) | is.na(school_environment_t3)
+  ) %>%
+  group_by(adversity_category) %>%
+  summarise(
+    n = n(),
+    n_missing_t1 = sum(missing_school_t1),
+    pct_missing_t1 = 100 * mean(missing_school_t1),
+    n_missing_t3 = sum(missing_school_t3),
+    pct_missing_t3 = 100 * mean(missing_school_t3),
+    .groups = "drop"
+  )
+
+print(mar_test)
+
+# Chi-square tests
+chisq_t1 <- chisq.test(table(
+  step6_school$adversity_category,
+  is.na(step6_school$school_connectedness_t1)
+))
+
+chisq_t3 <- chisq.test(table(
+  step6_school$adversity_category,
+  is.na(step6_school$school_connectedness_t3)
+))
+
+cat("\nChi-square tests:\n")
+cat("T1: χ² =", round(chisq_t1$statistic, 2), ", p =", format.pval(chisq_t1$p.value, digits = 3), "\n")
+cat("T3: χ² =", round(chisq_t3$statistic, 2), ", p =", format.pval(chisq_t3$p.value, digits = 3), "\n")
+
+# =============================================================================
+# STEP 7: CREATE FINAL SAMPLE
+# =============================================================================
+
+final_sample_school <- step6_school %>%
+  filter(
+    !is.na(school_connectedness_t1) & !is.na(school_environment_t1),
+    !is.na(school_connectedness_t3) & !is.na(school_environment_t3)
+  )
+
+n_final_school <- nrow(final_sample_school)
+cat("\nStep 7 - Final sample with complete school data:", n_final_school, 
+    "(excluded:", n6_school-n_final_school, ")\n")
+
+cat("\n=== FINAL SAMPLE SUMMARY ===\n")
+cat("Starting N:", n1_school, "\n")
+cat("Final N:", n_final_school, "\n")
+cat("Total excluded:", n1_school-n_final_school, 
+    "(", round(100*(n1_school-n_final_school)/n1_school, 1), "%)\n")
+
+moderation_sample <- final_sample_school
+
+cat("\n✓ School sample created: N =", nrow(moderation_sample), "\n")
+write.csv(final_sample_school, "final_sample_school.csv", row.names = FALSE)
+cat("✓ final_sample_school saved\n\n")
+```
+
+```{r demographic table within alc naive sample}
+cat("=== CREATING DEMOGRAPHIC TABLE USING FINAL ANALYTIC SAMPLE ===\n\n")
+
+library(tidyverse)
+
+# Load the final analytic sample (N = 9,578)
+final_sample <- read_csv("final_sample_school.csv")
+
+# Load adversity data and merge
+adversity_data <- read_csv("cumulative_adversities_bs_to_yr3.csv")
+
+# Merge adversity categories with final sample
+final_sample <- final_sample %>%
+  left_join(adversity_data, by = "src_subject_id")
+
+cat("✓ Merged adversity data with final sample\n")
+
+# Calculate sample size
+n_total <- nrow(final_sample)
+cat("Final analytic sample size:", format(n_total, big.mark = ","), "\n\n")
+
+# Verify this is N = 9,578
+if(n_total != 9578) {
+  cat("⚠ WARNING: Expected N = 9,578, but got N =", n_total, "\n\n")
+}
+
+# =============================================================================
+# AGE STATISTICS
+# =============================================================================
+age_stats <- final_sample %>%
+  summarise(
+    M = mean(age_t4_years, na.rm = TRUE),
+    SD = sd(age_t4_years, na.rm = TRUE)
+  )
+
+cat("Age at 3-year follow-up: M =", round(age_stats$M, 2), 
+    ", SD =", round(age_stats$SD, 2), "\n")
+
+# =============================================================================
+# SEX BREAKDOWN
+# =============================================================================
+sex_stats <- final_sample %>%
+  count(sex) %>%
+  mutate(
+    n_count = n,
+    percent = (n / sum(n)) * 100
+  )
+
+# Fix rounding to ensure 100% total
+if(nrow(sex_stats) == 2) {
+  sex_stats$percent[2] <- 100 - sex_stats$percent[1]
+}
+
+cat("\nSex breakdown:\n")
+print(sex_stats)
+
+# =============================================================================
+# RACE/ETHNICITY BREAKDOWN
+# =============================================================================
+# Check what race variable exists in your data
+race_var <- NULL
+possible_race_vars <- c("race_ethnicity", "race", "demo_race_a_p___10", "race.4level")
+
+for(var in possible_race_vars) {
+  if(var %in% names(final_sample)) {
+    race_var <- var
+    break
+  }
+}
+
+race_stats <- NULL
+if(!is.null(race_var)) {
+  cat("\n✓ Found race/ethnicity variable:", race_var, "\n")
+  
+  race_stats <- final_sample %>%
+    filter(!is.na(.data[[race_var]])) %>%
+    count(.data[[race_var]]) %>%
+    mutate(
+      n_count = n,
+      percent = (n / sum(n)) * 100
+    ) %>%
+    rename(category = 1) %>%
+    arrange(desc(n))
+  
+  cat("\nRace/Ethnicity breakdown:\n")
+  print(race_stats)
+} else {
+  cat("\n⚠ No race/ethnicity variable found\n")
+  cat("Available variables in final_sample:\n")
+  print(names(final_sample))
+}
+
+# =============================================================================
+# ADVERSITY EXPOSURE CATEGORIES
+# =============================================================================
+adversity_categories <- final_sample %>%
+  count(adversity_category_cumulative) %>%
+  mutate(
+    category = case_when(
+      adversity_category_cumulative == 0 ~ "No adversity",
+      adversity_category_cumulative == 1 ~ "Single-type adversity",
+      adversity_category_cumulative == 2 ~ "Multi-type adversity",
+      TRUE ~ as.character(adversity_category_cumulative)
+    ),
+    n_count = n,
+    percent = (n / n_total) * 100
+  ) %>%
+  arrange(adversity_category_cumulative)
+
+cat("\nAdversity categories:\n")
+print(adversity_categories)
+
+# =============================================================================
+# INDIVIDUAL ADVERSITY PREVALENCES
+# =============================================================================
+
+# Define adversity column patterns
+individual_adv_types <- c(
+  "Physical abuse" = "physical_abuse",
+  "Sexual abuse" = "sexual_abuse",
+  "Emotional abuse" = "emotional_abuse",
+  "Physical neglect" = "physical_neglect",
+  "Emotional neglect" = "emotional_neglect",
+  "Parental divorce" = "divorce",
+  "Domestic violence" = "domestic_violence",
+  "Parental mental illness" = "parental_mental_illness",
+  "Parental incarceration" = "parental_incarceration",
+  "Parental substance use" = "parental_substance_use",
+  "Community violence" = "community_violence",
+  "Safety concerns" = "safety_concerns",
+  "Resource scarcity" = "resource_scarcity"
+)
+
+# Calculate prevalence AND count for each adversity type
+individual_adv <- tibble(
+  adversity_type = names(individual_adv_types),
+  n_count = integer(length(individual_adv_types)),
+  prevalence_pct = numeric(length(individual_adv_types))
+)
+
+for(i in seq_along(individual_adv_types)) {
+  # Get column names that contain this adversity pattern
+  cols <- names(final_sample)[str_detect(names(final_sample), 
+                                         individual_adv_types[i])]
+  
+  if(length(cols) > 0) {
+    # Calculate both count and prevalence
+    results <- final_sample %>%
+      mutate(any_exposure = if_else(rowSums(select(., all_of(cols)), na.rm = TRUE) > 0, 1, 0)) %>%
+      summarise(
+        count = sum(any_exposure, na.rm = TRUE),
+        prev = mean(any_exposure, na.rm = TRUE) * 100
+      )
+    
+    individual_adv$n_count[i] <- results$count
+    individual_adv$prevalence_pct[i] <- results$prev
+  }
+}
+
+cat("\nIndividual adversity prevalences with counts:\n")
+print(individual_adv)
+
+
+# =============================================================================
+# SCHOOL FACTORS
+# =============================================================================
+school_stats <- final_sample %>%
+  summarise(
+    conn_t1_M = mean(school_connectedness_t1, na.rm = TRUE),
+    conn_t1_SD = sd(school_connectedness_t1, na.rm = TRUE),
+    env_t1_M = mean(school_environment_t1, na.rm = TRUE),
+    env_t1_SD = sd(school_environment_t1, na.rm = TRUE),
+    conn_t3_M = mean(school_connectedness_t3, na.rm = TRUE),
+    conn_t3_SD = sd(school_connectedness_t3, na.rm = TRUE),
+    env_t3_M = mean(school_environment_t3, na.rm = TRUE),
+    env_t3_SD = sd(school_environment_t3, na.rm = TRUE)
+  )
+
+cat("\nSchool factors:\n")
+print(school_stats)
+
+# =============================================================================
+# EXPECTANCIES
+# =============================================================================
+expectancy_stats <- final_sample %>%
+  summarise(
+    pos_M = mean(global_positive_expectancy, na.rm = TRUE),
+    pos_SD = sd(global_positive_expectancy, na.rm = TRUE),
+    neg_M = mean(global_negative_expectancy, na.rm = TRUE),
+    neg_SD = sd(global_negative_expectancy, na.rm = TRUE)
+  )
+
+cat("\nExpectancies:\n")
+print(expectancy_stats)
+
+# =============================================================================
+# CREATE COMPREHENSIVE DEMOGRAPHIC TABLE
+# =============================================================================
+table_rows <- tibble(
+  Characteristic = c(
+    "Sample Characteristics",
+    "  Total Sample Size",
+    "  Age at 3-Year Follow-up, M (SD)",
+    "",
+    "Sex, % (n)",
+    paste0("  ", sex_stats$sex[sex_stats$sex == "Female"]),
+    paste0("  ", sex_stats$sex[sex_stats$sex == "Male"])
+  ),
+  Value = c(
+    "",
+    format(n_total, big.mark = ","),
+    sprintf("%.2f (%.2f)", age_stats$M, age_stats$SD),
+    "",
+    "",
+    sprintf("%.1f%% (%s)", 
+            sex_stats$percent[sex_stats$sex == "Female"], 
+            format(sex_stats$n_count[sex_stats$sex == "Female"], big.mark = ",")),
+    sprintf("%.1f%% (%s)", 
+            sex_stats$percent[sex_stats$sex == "Male"], 
+            format(sex_stats$n_count[sex_stats$sex == "Male"], big.mark = ","))
+  )
+)
+
+# Section 2: Race/Ethnicity (if available)
+if(!is.null(race_stats) && nrow(race_stats) > 0) {
+  race_section <- tibble(
+    Characteristic = c("", "Race/Ethnicity, % (n)", paste0("  ", race_stats$category)),
+    Value = c("", "", sprintf("%.1f%% (%s)", race_stats$percent, 
+                             format(race_stats$n_count, big.mark = ",")))
+  )
+  table_rows <- bind_rows(table_rows, race_section)
+}
+
+# Section 3: Adversity Categories
+adv_cat_section <- tibble(
+  Characteristic = c("", "Adversity Exposure, % (n)", 
+                    paste0("  ", adversity_categories$category)),
+  Value = c("", "", 
+           sprintf("%.1f%% (%s)", adversity_categories$percent, 
+                  format(adversity_categories$n_count, big.mark = ",")))
+)
+table_rows <- bind_rows(table_rows, adv_cat_section)
+
+# Section 4: Individual Adversity Types - THIS IS THE FIX!
+# Create a row for each adversity type with its percentage
+indiv_adv_section <- tibble(
+  Characteristic = c("", "Individual Adversity Types, %", 
+                    paste0("  ", individual_adv$adversity_type)),
+  Value = c("", "", sprintf("%.1f", individual_adv$prevalence_pct))
+)
+table_rows <- bind_rows(table_rows, indiv_adv_section)
+
+# Section 5: School Factors
+school_section <- tibble(
+  Characteristic = c(
+    "",
+    "School Factors, M (SD)",
+    "  School Connectedness (Baseline)",
+    "  School Environment (Baseline)",
+    "  School Connectedness (2-Year Follow-up)",
+    "  School Environment (2-Year Follow-up)"
+  ),
+  Value = c(
+    "",
+    "",
+    sprintf("%.2f (%.2f)", school_stats$conn_t1_M, school_stats$conn_t1_SD),
+    sprintf("%.2f (%.2f)", school_stats$env_t1_M, school_stats$env_t1_SD),
+    sprintf("%.2f (%.2f)", school_stats$conn_t3_M, school_stats$conn_t3_SD),
+    sprintf("%.2f (%.2f)", school_stats$env_t3_M, school_stats$env_t3_SD)
+  )
+)
+table_rows <- bind_rows(table_rows, school_section)
+
+# Section 6: Expectancies
+expectancy_section <- tibble(
+  Characteristic = c(
+    "",
+    "Alcohol Expectancies (3-Year Follow-up), M (SD)",
+    "  Global Positive Expectancies",
+    "  Global Negative Expectancies"
+  ),
+  Value = c(
+    "",
+    "",
+    sprintf("%.2f (%.2f)", expectancy_stats$pos_M, expectancy_stats$pos_SD),
+    sprintf("%.2f (%.2f)", expectancy_stats$neg_M, expectancy_stats$neg_SD)
+  )
+)
+table_rows <- bind_rows(table_rows, expectancy_section)
+
+# Save the corrected table
+write_csv(table_rows, "Table1_demographics_CORRECTED.csv")
+
+cat("\n✓ CORRECTED Table 1 saved to: Table1_demographics_CORRECTED.csv\n\n")
+
+# Print preview
+cat("TABLE 1: SAMPLE CHARACTERISTICS (N = 9,578)\n")
+cat("==========================================\n\n")
+print(table_rows, n = Inf)
+
+# Verify lengths
+cat("\n=== VERIFICATION ===\n")
+cat("Total rows:", nrow(table_rows), "\n")
+cat("All rows have both characteristic and value: ", 
+    all(!is.na(table_rows$Characteristic) | table_rows$Characteristic == ""), "\n")
+
+cat("\n\nTable 1 Caption:\n")
+cat("Note. N = 9,578. Ages: Baseline (ages 9-10); 2-year follow-up (ages 11-12);")
+cat("\n3-year follow-up (ages 12-13). All statistics reflect the final analytic sample")
+cat("\nafter excluding participants with alcohol use initiation and missing school data.\n")
+```
+
+```{r missing data track}
+# =============================================================================
+# SAMPLE CREATION WITH DETAILED EXCLUSION TRACKING
+# =============================================================================
+
+cat("=== CREATING ANALYSIS SAMPLE WITH EXCLUSION TRACKING ===\n\n")
+
+# Step 1: Start with T4 expectancy data (alcohol-naive already filtered)
+step1 <- expectancy_data
+n1 <- nrow(step1)
+cat("Step 1 - Alcohol-naive participants at T4:", n1, "\n")
+
+# Step 2: Complete T4 expectancy data
+step2 <- step1 %>%
+  filter(!is.na(global_positive_expectancy) & !is.na(global_negative_expectancy))
+n2 <- nrow(step2)
+excluded_expectancy <- n1 - n2
+cat("Step 2 - Complete T4 expectancies:", n2, "(excluded:", excluded_expectancy, ")\n")
+
+# Step 3: With ELA data
+step3 <- step2 %>%
+  inner_join(ela_data, by = "src_subject_id")
+n3 <- nrow(step3)
+excluded_ela <- n2 - n3
+cat("Step 3 - With ELA data:", n3, "(excluded:", excluded_ela, ")\n")
+
+# Step 4: With control data
+step4 <- step3 %>%
+  inner_join(control_data, by = "src_subject_id")
+n4 <- nrow(step4)
+excluded_controls <- n3 - n4
+cat("Step 4 - With control data:", n4, "(excluded:", excluded_controls, ")\n")
+
+# Step 5: Join school data (LEFT JOIN to preserve all)
+step5 <- step4 %>%
+  left_join(school_t1_data, by = "src_subject_id") %>%
+  left_join(school_t3_data, by = "src_subject_id")
+n5 <- nrow(step5)
+cat("Step 5 - With school data (left join):", n5, "\n")
+
+# Step 6: Filter for required variables and complete school data
+final_sample <- step5 %>%
+  mutate(
+    age_t4_years = coalesce(age_t4_years.x, age_t4_years.y),
+    sex_female = ifelse(sex == "Female", 1, 0)
+  ) %>%
+  filter(
+    !is.na(age_t4_years) & !is.na(sex),
+    !is.na(adversity_category),
+    !is.na(school_connectedness_t1) & !is.na(school_environment_t1),
+    !is.na(school_connectedness_t3) & !is.na(school_environment_t3)
+  )
+
+n_final <- nrow(final_sample)
+excluded_school <- n5 - n_final
+
+cat("\nStep 6 - Final sample:", n_final, "(excluded for missing school:", excluded_school, ")\n")
+
+cat("\n=== EXCLUSION SUMMARY ===\n")
+cat("Missing expectancy data:", excluded_expectancy, "\n")
+cat("Missing ELA data:", excluded_ela, "\n")
+cat("Missing control data:", excluded_controls, "\n")
+cat("Missing school data (both timepoints):", excluded_school, "\n")
+cat("Total excluded:", n1 - n_final, "\n")
+cat("Final N:", n_final, "\n")
+```
+
+```{r correlation}
+# =============================================================================
+# SUPPLEMENTARY ASSOCIATION TABLES
+# =============================================================================
+
+cat("=== CREATING SUPPLEMENTARY ASSOCIATION TABLES ===\n\n")
+
+library(tidyverse)
+library(kableExtra)
+library(Hmisc)
+
+# Prepare data
+association_data <- moderation_sample %>%
+  select(
+    adversity_category,
+    CM_physical_abuse, CM_sexual_abuse, CM_emotional_abuse,
+    CM_physical_neglect, CM_emotional_neglect, CM_divorce,
+    CM_domestic_violence, CM_parental_mental_illness,
+    CM_parental_incarceration, CM_parental_substance_use,
+    CM_community_violence, CM_safety_concerns, CM_resource_scarcity,
+    school_connectedness_t1, school_environment_t1,
+    school_connectedness_t3, school_environment_t3,
+    global_positive_expectancy, global_negative_expectancy
+  )
+
+individual_adversity_vars <- c(
+  "CM_physical_abuse", "CM_sexual_abuse", "CM_emotional_abuse",
+  "CM_physical_neglect", "CM_emotional_neglect", "CM_divorce",
+  "CM_domestic_violence", "CM_parental_mental_illness",
+  "CM_parental_incarceration", "CM_parental_substance_use",
+  "CM_community_violence", "CM_safety_concerns", "CM_resource_scarcity"
+)
+
+school_vars <- c("school_connectedness_t1", "school_environment_t1",
+                 "school_connectedness_t3", "school_environment_t3")
+expectancy_vars <- c("global_positive_expectancy", "global_negative_expectancy")
+
+# =============================================================================
+# TABLE S1a: CATEGORICAL ADVERSITY GROUP COMPARISONS
+# =============================================================================
+
+cat("=== TABLE S1a: Categorical Adversity Group Comparisons ===\n")
+
+comparison_data <- association_data %>%
+  mutate(
+    adversity_group = case_when(
+      adversity_category == 0 ~ "No adversity",
+      adversity_category == 1 ~ "Single-type",
+      adversity_category == 2 ~ "Multi-type"
+    )
+  )
+
+all_outcomes <- c(expectancy_vars, school_vars)
+
+calculate_group_stats <- function(data, outcome_var) {
+  data %>%
+    group_by(adversity_group) %>%
+    summarise(
+      n = sum(!is.na(.data[[outcome_var]])),
+      M = mean(.data[[outcome_var]], na.rm = TRUE),
+      SD = sd(.data[[outcome_var]], na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    pivot_wider(
+      names_from = adversity_group,
+      values_from = c(n, M, SD),
+      names_glue = "{adversity_group}_{.value}"
+    )
+}
+
+run_pairwise_tests <- function(data, outcome_var) {
+  no_adv <- data %>% filter(adversity_category == 0) %>% pull(.data[[outcome_var]])
+  single <- data %>% filter(adversity_category == 1) %>% pull(.data[[outcome_var]])
+  multi <- data %>% filter(adversity_category == 2) %>% pull(.data[[outcome_var]])
+  
+  t1 <- t.test(no_adv, single)
+  t2 <- t.test(no_adv, multi)
+  t3 <- t.test(single, multi)
+  
+  return(data.frame(
+    no_vs_single_t = t1$statistic,
+    no_vs_single_p = t1$p.value,
+    no_vs_multi_t = t2$statistic,
+    no_vs_multi_p = t2$p.value,
+    single_vs_multi_t = t3$statistic,
+    single_vs_multi_p = t3$p.value
+  ))
+}
+
+results_list <- list()
+for(outcome in all_outcomes) {
+  descriptives <- calculate_group_stats(comparison_data, outcome)
+  pairwise <- run_pairwise_tests(comparison_data, outcome)
+  result <- cbind(Outcome = outcome, descriptives, pairwise)
+  results_list[[outcome]] <- result
+}
+
+all_results <- bind_rows(results_list)
+
+# Apply FDR correction
+all_p_values <- c(all_results$no_vs_single_p, 
+                  all_results$no_vs_multi_p, 
+                  all_results$single_vs_multi_p)
+all_p_fdr <- p.adjust(all_p_values, method = "BH")
+
+n_tests <- nrow(all_results)
+all_results <- all_results %>%
+  mutate(
+    no_vs_single_p_fdr = all_p_fdr[1:n_tests],
+    no_vs_multi_p_fdr = all_p_fdr[(n_tests+1):(2*n_tests)],
+    single_vs_multi_p_fdr = all_p_fdr[(2*n_tests+1):(3*n_tests)]
+  )
+
+# Format for table
+clean_outcome_names <- function(outcome) {
+  case_when(
+    outcome == "global_positive_expectancy" ~ "Positive expectancies",
+    outcome == "global_negative_expectancy" ~ "Negative expectancies",
+    outcome == "school_connectedness_t1" ~ "School connectedness (T1)",
+    outcome == "school_environment_t1" ~ "School environment (T1)",
+    outcome == "school_connectedness_t3" ~ "School connectedness (T3)",
+    outcome == "school_environment_t3" ~ "School environment (T3)",
+    TRUE ~ outcome
+  )
+}
+
+# Vectorize the format_p_apa function
+format_p_apa <- function(p_val) {
+  sapply(p_val, function(p) {
+    if(is.na(p)) return("")
+    if(p < 0.001) return("< .001")
+    formatted <- sprintf("%.3f", p)
+    formatted <- sub("^0", "", formatted)
+    return(formatted)
+  })
+}
+
+format_sig <- function(p_val) {
+  case_when(
+    is.na(p_val) ~ "",
+    p_val < 0.001 ~ "***",
+    p_val < 0.01 ~ "**",
+    p_val < 0.05 ~ "*",
+    TRUE ~ ""
+  )
+}
+
+table_s1a <- all_results %>%
+  mutate(
+    Outcome = clean_outcome_names(Outcome),
+    `No Adversity M (SD)` = sprintf("%.2f (%.2f)", `No adversity_M`, `No adversity_SD`),
+    `Single-Type M (SD)` = sprintf("%.2f (%.2f)", `Single-type_M`, `Single-type_SD`),
+    `Multi-Type M (SD)` = sprintf("%.2f (%.2f)", `Multi-type_M`, `Multi-type_SD`),
+    `No vs. Single t (p)` = sprintf("%.2f (%s)%s", 
+                                     no_vs_single_t,
+                                     format_p_apa(no_vs_single_p_fdr),
+                                     format_sig(no_vs_single_p_fdr)),
+    `No vs. Multi t (p)` = sprintf("%.2f (%s)%s",
+                                    no_vs_multi_t,
+                                    format_p_apa(no_vs_multi_p_fdr),
+                                    format_sig(no_vs_multi_p_fdr)),
+    `Single vs. Multi t (p)` = sprintf("%.2f (%s)%s",
+                                        single_vs_multi_t,
+                                        format_p_apa(single_vs_multi_p_fdr),
+                                        format_sig(single_vs_multi_p_fdr))
+  ) %>%
+  select(Outcome, `No Adversity M (SD)`, `Single-Type M (SD)`, `Multi-Type M (SD)`,
+         `No vs. Single t (p)`, `No vs. Multi t (p)`, `Single vs. Multi t (p)`)
+
+write.csv(table_s1a, "TableS1a_Categorical_Adversity_Comparisons.csv", row.names = FALSE)
+cat("✓ Table S1a saved\n\n")
+
+# =============================================================================
+# TABLE S1b: INDIVIDUAL ADVERSITY × OUTCOMES
+# =============================================================================
+
+cat("=== TABLE S1b: Individual Adversity × Outcomes ===\n")
+
+individual_associations <- data.frame()
+
+clean_adversity_names <- function(adv_var) {
+  case_when(
+    adv_var == "CM_physical_abuse" ~ "Physical abuse",
+    adv_var == "CM_sexual_abuse" ~ "Sexual abuse",
+    adv_var == "CM_emotional_abuse" ~ "Emotional abuse",
+    adv_var == "CM_physical_neglect" ~ "Physical neglect",
+    adv_var == "CM_emotional_neglect" ~ "Emotional neglect",
+    adv_var == "CM_divorce" ~ "Parental divorce",
+    adv_var == "CM_domestic_violence" ~ "Domestic violence",
+    adv_var == "CM_parental_mental_illness" ~ "Parental mental illness",
+    adv_var == "CM_parental_incarceration" ~ "Parental incarceration",
+    adv_var == "CM_parental_substance_use" ~ "Parental substance use",
+    adv_var == "CM_community_violence" ~ "Community violence",
+    adv_var == "CM_safety_concerns" ~ "Safety concerns",
+    adv_var == "CM_resource_scarcity" ~ "Resource scarcity",
+    TRUE ~ adv_var
+  )
+}
+
+# Test each adversity with each outcome
+for(adversity in individual_adversity_vars) {
+  for(outcome in c(expectancy_vars, school_vars)) {
+    
+    # Point-biserial correlation (Pearson with binary variable)
+    cor_test <- cor.test(association_data[[adversity]], 
+                         association_data[[outcome]], 
+                         method = "pearson")
+    
+    individual_associations <- rbind(individual_associations, data.frame(
+      Adversity = clean_adversity_names(adversity),
+      Outcome = clean_outcome_names(outcome),
+      r = cor_test$estimate,
+      p_value = cor_test$p.value
+    ))
+  }
+}
+
+# Format table
+table_s1b <- individual_associations %>%
+  mutate(
+    r = sprintf("%.3f", r),
+    p = sprintf("%s%s", format_p_apa(p_value), format_sig(p_value))
+  ) %>%
+  select(Adversity, Outcome, r, p)
+
+write.csv(table_s1b, "TableS1b_Individual_Adversity_Associations.csv", row.names = FALSE)
+cat("✓ Table S1b saved\n\n")
+
+# =============================================================================
+# TABLE S1c: SCHOOL × EXPECTANCIES
+# =============================================================================
+
+cat("=== TABLE S1c: School × Expectancies ===\n")
+
+school_expectancy_associations <- data.frame()
+
+for(school in school_vars) {
+  for(outcome in expectancy_vars) {
+    
+    cor_test <- cor.test(association_data[[school]], 
+                         association_data[[outcome]], 
+                         method = "spearman",
+                         exact = FALSE)
+    
+    school_expectancy_associations <- rbind(school_expectancy_associations, data.frame(
+      School_Factor = clean_outcome_names(school),
+      Expectancy = clean_outcome_names(outcome),
+      rho = cor_test$estimate,
+      p_value = cor_test$p.value
+    ))
+  }
+}
+
+# Reshape for table format (school factors as rows, expectancies as columns)
+table_s1c <- school_expectancy_associations %>%
+  mutate(
+    value = sprintf("%.2f%s", rho, format_sig(p_value))
+  ) %>%
+  select(School_Factor, Expectancy, value) %>%
+  pivot_wider(names_from = Expectancy, values_from = value)
+
+# Rename column for final output
+table_s1c <- table_s1c %>%
+  rename(`School Factor` = School_Factor)
+
+write.csv(table_s1c, "TableS1c_School_Expectancy_Associations.csv", row.names = FALSE)
+cat("✓ Table S1c saved\n\n")
+
+# =============================================================================
+# TABLE S1d: ADVERSITY INTERCORRELATIONS (PHI COEFFICIENTS)
+# =============================================================================
+
+cat("=== TABLE S1d: Adversity Intercorrelations ===\n")
+
+calculate_phi <- function(var1, var2) {
+  tab <- table(var1, var2)
+  
+  if(all(dim(tab) == c(2,2))) {
+    chi_result <- chisq.test(tab, correct = FALSE)
+    phi <- sqrt(chi_result$statistic / sum(tab))
+    
+    return(list(
+      phi = as.numeric(phi),
+      chi_sq = as.numeric(chi_result$statistic),
+      p_value = chi_result$p.value,
+      n = sum(tab)
+    ))
+  } else {
+    return(list(phi = NA, chi_sq = NA, p_value = NA, n = NA))
+  }
+}
+
+adversity_intercorrelations <- data.frame()
+
+for(i in 1:(length(individual_adversity_vars)-1)) {
+  for(j in (i+1):length(individual_adversity_vars)) {
+    
+    adv1 <- individual_adversity_vars[i]
+    adv2 <- individual_adversity_vars[j]
+    
+    result <- calculate_phi(association_data[[adv1]], association_data[[adv2]])
+    
+    adversity_intercorrelations <- rbind(adversity_intercorrelations, data.frame(
+      Adversity_A = clean_adversity_names(adv1),
+      Adversity_B = clean_adversity_names(adv2),
+      phi = result$phi,
+      chi_sq = result$chi_sq,
+      p_value = result$p_value,
+      n = result$n
+    ))
+  }
+}
+
+# Format table
+table_s1d <- adversity_intercorrelations %>%
+  mutate(
+    φ = sprintf("%.3f", phi),
+    p = sprintf("%s%s", format_p_apa(p_value), format_sig(p_value))
+  ) %>%
+  select(Adversity_A, Adversity_B, φ, p)
+
+write.csv(table_s1d, "TableS1d_Adversity_Intercorrelations.csv", row.names = FALSE)
+cat("✓ Table S1d saved\n\n")
+
+# =============================================================================
+# SUMMARY
+# =============================================================================
+
+cat("=== SUPPLEMENTARY TABLES COMPLETE ===\n\n")
+cat("Files created:\n")
+cat("  - TableS1a_Categorical_Adversity_Comparisons.csv\n")
+cat("  - TableS1b_Individual_Adversity_Associations.csv\n")
+cat("  - TableS1c_School_Expectancy_Associations.csv\n")
+cat("  - TableS1d_Adversity_Intercorrelations.csv\n\n")
+
+cat("Summary:\n")
+cat("  S1a: Categorical adversity group comparisons (", nrow(table_s1a), "outcomes)\n")
+cat("  S1b: Individual adversity associations (", nrow(table_s1b), "tests)\n")
+cat("  S1c: School × expectancy correlations (", nrow(table_s1c), "school factors)\n")
+cat("  S1d: Adversity intercorrelations (", nrow(table_s1d), "pairs)\n")
+
+# =============================================================================
+# COVARIATE ASSOCIATIONS - ORGANIZED BY OUTCOME TYPE
+# =============================================================================
+
+cat("=== Creating Covariate Association Tables by Outcome Type ===\n\n")
+
+# =============================================================================
+# TABLE S1e: COVARIATES × ADVERSITIES
+# =============================================================================
+
+cat("=== TABLE S1e: Covariate Associations with Adversities ===\n")
+
+adversity_covariate_table <- data.frame()
+
+for(adv in individual_adversity_vars) {
+  
+  adv_clean <- clean_adversity_names(adv)
+  
+  # Age (point-biserial)
+  age_test <- cor.test(moderation_sample$age_t4_years, moderation_sample[[adv]], method = "pearson")
+  
+  # Sex (chi-square/phi)
+  tab <- table(moderation_sample$sex_female, moderation_sample[[adv]])
+  chi_result <- chisq.test(tab, correct = FALSE)
+  phi <- sqrt(chi_result$statistic / sum(tab))
+  
+  # Income (point-biserial)
+  income_test <- cor.test(moderation_sample$income_numeric, moderation_sample[[adv]], method = "pearson")
+  
+  adversity_covariate_table <- rbind(adversity_covariate_table, data.frame(
+    Adversity = adv_clean,
+    Age_r = age_test$estimate,
+    Age_p = age_test$p.value,
+    Sex_phi = as.numeric(phi),
+    Sex_p = chi_result$p.value,
+    Income_r = income_test$estimate,
+    Income_p = income_test$p.value
+  ))
+}
+
+table_s1e <- adversity_covariate_table %>%
+  mutate(
+    Age = paste0(sprintf("%.3f", Age_r), format_sig(Age_p)),
+    Sex = paste0(sprintf("%.3f", Sex_phi), format_sig(Sex_p)),
+    Income = paste0(sprintf("%.3f", Income_r), format_sig(Income_p))
+  ) %>%
+  select(Adversity, Age, Sex, Income)
+
+write.csv(table_s1e, "TableS1e_Covariates_Adversities.csv", row.names = FALSE)
+cat("✓ Table S1e saved\n\n")
+
+# =============================================================================
+# TABLE S1f: COVARIATES × SCHOOL FACTORS
+# =============================================================================
+
+cat("=== TABLE S1f: Covariate Associations with School Factors ===\n")
+
+school_covariate_table <- data.frame()
+
+for(school in school_vars) {
+  
+  school_clean <- clean_outcome_names(school)
+  
+  # Age (Spearman)
+  age_test <- cor.test(moderation_sample$age_t4_years, moderation_sample[[school]], 
+                       method = "spearman", exact = FALSE)
+  
+  # Sex (t-test)
+  sex_test <- t.test(moderation_sample[[school]][moderation_sample$sex_female == 1],
+                     moderation_sample[[school]][moderation_sample$sex_female == 0])
+  
+  # Income (Spearman)
+  income_test <- cor.test(moderation_sample$income_numeric, moderation_sample[[school]], 
+                          method = "spearman", exact = FALSE)
+  
+  school_covariate_table <- rbind(school_covariate_table, data.frame(
+    School_Factor = school_clean,
+    Age_rho = age_test$estimate,
+    Age_p = age_test$p.value,
+    Sex_t = sex_test$statistic,
+    Sex_p = sex_test$p.value,
+    Income_rho = income_test$estimate,
+    Income_p = income_test$p.value
+  ))
+}
+
+table_s1f <- school_covariate_table %>%
+  mutate(
+    Age = paste0(sprintf("%.3f", Age_rho), format_sig(Age_p)),
+    Sex = paste0(sprintf("%.3f", Sex_t), format_sig(Sex_p)),
+    Income = paste0(sprintf("%.3f", Income_rho), format_sig(Income_p))
+  ) %>%
+  select(School_Factor, Age, Sex, Income)
+
+write.csv(table_s1f, "TableS1f_Covariates_School.csv", row.names = FALSE)
+cat("✓ Table S1f saved\n\n")
+
+# =============================================================================
+# TABLE S1g: COVARIATES × EXPECTANCIES
+# =============================================================================
+
+cat("=== TABLE S1g: Covariate Associations with Expectancies ===\n")
+
+expectancy_covariate_table <- data.frame()
+
+for(exp in expectancy_vars) {
+  
+  exp_clean <- clean_outcome_names(exp)
+  
+  # Age (Spearman)
+  age_test <- cor.test(moderation_sample$age_t4_years, moderation_sample[[exp]], 
+                       method = "spearman", exact = FALSE)
+  
+  # Sex (t-test)
+  sex_test <- t.test(moderation_sample[[exp]][moderation_sample$sex_female == 1],
+                     moderation_sample[[exp]][moderation_sample$sex_female == 0])
+  
+  # Income (Spearman)
+  income_test <- cor.test(moderation_sample$income_numeric, moderation_sample[[exp]], 
+                          method = "spearman", exact = FALSE)
+  
+  expectancy_covariate_table <- rbind(expectancy_covariate_table, data.frame(
+    Expectancy = exp_clean,
+    Age_rho = age_test$estimate,
+    Age_p = age_test$p.value,
+    Sex_t = sex_test$statistic,
+    Sex_p = sex_test$p.value,
+    Income_rho = income_test$estimate,
+    Income_p = income_test$p.value
+  ))
+}
+
+table_s1g <- expectancy_covariate_table %>%
+  mutate(
+    Age = paste0(sprintf("%.3f", Age_rho), format_sig(Age_p)),
+    Sex = paste0(sprintf("%.3f", Sex_t), format_sig(Sex_p)),
+    Income = paste0(sprintf("%.3f", Income_rho), format_sig(Income_p))
+  ) %>%
+  select(Expectancy, Age, Sex, Income)
+
+write.csv(table_s1g, "TableS1g_Covariates_Expectancies.csv", row.names = FALSE)
+cat("✓ Table S1g saved\n\n")
+
+# =============================================================================
+# SUMMARY
+# =============================================================================
+
+cat("=== COVARIATE TABLES COMPLETE ===\n\n")
+cat("Table S1e: Covariates × Adversities (r and φ)\n")
+cat("Table S1f: Covariates × School Factors (ρ and t)\n")
+cat("Table S1g: Covariates × Expectancies (ρ and t)\n\n")
+cat("Note: Age and Income use correlations; Sex uses phi (adversities) or t-tests (continuous)\n")
+```
+
+```{r define-variables}
+# =============================================================================
+# 3. DEFINE VARIABLES
+# =============================================================================
+
+# Outcomes
+expectancy_outcomes <- c("global_positive_expectancy", "global_negative_expectancy")
+
+# Moderators by timepoint
+moderators_t1 <- list(
+  connectedness_t1 = "school_connectedness_t1",
+  environment_t1 = "school_environment_t1"
+)
+
+moderators_t3 <- list(
+  connectedness_t3 = "school_connectedness_t3",
+  environment_t3 = "school_environment_t3"
+)
+
+# Individual adversities
+individual_adversities <- c(
+  "CM_physical_abuse", "CM_sexual_abuse", "CM_emotional_abuse",
+  "CM_physical_neglect", "CM_emotional_neglect", "CM_divorce",
+  "CM_domestic_violence", "CM_parental_mental_illness", 
+  "CM_parental_incarceration", "CM_parental_substance_use",
+  "CM_community_violence", "CM_safety_concerns", "CM_resource_scarcity"
+)
+
+#controls
+control_vars <- c("age_t4_years", "sex_female", "income_numeric")
+
+cat("\nVariables defined:\n")
+cat("- Outcomes:", length(expectancy_outcomes), "\n")
+cat("- Moderators T1:", length(moderators_t1), "\n")
+cat("- Moderators T3:", length(moderators_t3), "\n")
+cat("- Individual adversities:", length(individual_adversities), "\n")
+cat("- Controls:", length(control_vars), "\n\n")
+
+cat("IMPORTANT: T2 expectancies removed from controls\n")
+cat("Models test moderation on ABSOLUTE T4 expectancies, not change scores\n")
+
+```
+
+```{r moderation-functions}
+# =============================================================================
+# SCHOOL MODERATION ANALYSIS - SEM APPROACH (LAVAAN)
+# =============================================================================
+
+library(lavaan)
+library(tidyverse)
+
+cat("=== SCHOOL MODERATION: CORRECTED ANALYSIS ===\n")
+cat("Testing moderation on ABSOLUTE expectancies (not change scores)\n")
+cat("N =", nrow(moderation_sample), "\n\n")
+write.csv(moderation_sample, "moderation_sample.csv", row.names = FALSE)
+cat("✓ moderation_sample saved\n\n")
+expectancy_outcomes <- c("global_positive_expectancy", "global_negative_expectancy")
+control_vars <- c("age_t4_years", "sex_female", "income_numeric")
+
+individual_adversities <- c("CM_physical_abuse", "CM_sexual_abuse", "CM_emotional_abuse",
+                          "CM_physical_neglect", "CM_emotional_neglect", "CM_divorce",
+                          "CM_domestic_violence", "CM_parental_mental_illness", 
+                          "CM_parental_incarceration", "CM_parental_substance_use",
+                          "CM_community_violence", "CM_safety_concerns", "CM_resource_scarcity")
+
+moderators_t1 <- list(
+  connectedness_t1 = "school_connectedness_t1",
+  environment_t1 = "school_environment_t1"
+)
+
+moderators_t3 <- list(
+  connectedness_t3 = "school_connectedness_t3",
+  environment_t3 = "school_environment_t3"
+)
+
+
+# Define moderators by timepoint
+moderators_t1 <- list(
+  connectedness_t1 = "school_connectedness_t1",
+  environment_t1 = "school_environment_t1"
+)
+
+moderators_t3 <- list(
+  connectedness_t3 = "school_connectedness_t3",
+  environment_t3 = "school_environment_t3"
+)
+
+# Multi-type moderation function
+run_multitype_school_moderation_sem <- function(data, outcome_var, moderator_var, control_vars) {
+  
+  # Create interaction terms
+  data$mod_X_single <- data[[moderator_var]] * data$adv_single
+  data$mod_X_multiple <- data[[moderator_var]] * data$adv_multiple
+  
+  # Build SEM model syntax
+  model_syntax <- paste0(
+    outcome_var, " ~ ",
+    "adv_single + adv_multiple + ",
+    moderator_var, " + ",
+    "mod_X_single + mod_X_multiple + ",
+    paste(control_vars, collapse = " + ")
+  )
+  
+  # Fit SEM with clustering and FIML
+  fit <- tryCatch({
+    sem(model_syntax, data = data,
+        cluster = c("family_id", "site_id"),
+        estimator = "MLR", 
+        se = "robust",
+        missing = "ML")  # FIML for missing data
+  }, error = function(e) NULL)
+  
+  if (is.null(fit)) {
+    return(data.frame(
+      outcome = outcome_var, moderator = moderator_var,
+      adv_single_b = NA, adv_single_se = NA, adv_single_p = NA,
+      adv_multiple_b = NA, adv_multiple_se = NA, adv_multiple_p = NA,
+      moderator_b = NA, moderator_se = NA, moderator_p = NA,
+      single_int_b = NA, single_int_se = NA, single_int_p = NA,
+      multiple_int_b = NA, multiple_int_se = NA, multiple_int_p = NA,
+      converged = FALSE
+    ))
+  }
+  
+  # Extract parameters
+  params <- parameterEstimates(fit)
+  
+  # Helper function to extract coefficient
+  get_param <- function(lhs, op, rhs) {
+    row <- params[params$lhs == lhs & params$op == op & params$rhs == rhs, ]
+    if(nrow(row) == 0) return(c(est = NA, se = NA, pvalue = NA))
+    return(c(est = row$est, se = row$se, pvalue = row$pvalue))
+  }
+  
+  return(data.frame(
+    outcome = outcome_var, moderator = moderator_var,
+    adv_single_b = get_param(outcome_var, "~", "adv_single")["est"],
+    adv_single_se = get_param(outcome_var, "~", "adv_single")["se"],
+    adv_single_p = get_param(outcome_var, "~", "adv_single")["pvalue"],
+    adv_multiple_b = get_param(outcome_var, "~", "adv_multiple")["est"],
+    adv_multiple_se = get_param(outcome_var, "~", "adv_multiple")["se"],
+    adv_multiple_p = get_param(outcome_var, "~", "adv_multiple")["pvalue"],
+    moderator_b = get_param(outcome_var, "~", moderator_var)["est"],
+    moderator_se = get_param(outcome_var, "~", moderator_var)["se"],
+    moderator_p = get_param(outcome_var, "~", moderator_var)["pvalue"],
+    single_int_b = get_param(outcome_var, "~", "mod_X_single")["est"],
+    single_int_se = get_param(outcome_var, "~", "mod_X_single")["se"],
+    single_int_p = get_param(outcome_var, "~", "mod_X_single")["pvalue"],
+    multiple_int_b = get_param(outcome_var, "~", "mod_X_multiple")["est"],
+    multiple_int_se = get_param(outcome_var, "~", "mod_X_multiple")["se"],
+    multiple_int_p = get_param(outcome_var, "~", "mod_X_multiple")["pvalue"],
+    converged = TRUE
+  ))
+}
+
+# Individual adversity moderation function
+run_individual_school_moderation_sem <- function(data, outcome_var, moderator_var, control_vars) {
+  
+  # Create all 13 interaction terms
+  interaction_terms <- paste0("mod_X_", gsub("CM_", "", individual_adversities))
+  for(i in seq_along(individual_adversities)) {
+    data[[interaction_terms[i]]] <- data[[moderator_var]] * data[[individual_adversities[i]]]
+  }
+  
+  # Build SEM model syntax
+  all_adversities <- paste(individual_adversities, collapse = " + ")
+  all_interactions <- paste(interaction_terms, collapse = " + ")
+  
+  model_syntax <- paste0(
+    outcome_var, " ~ ",
+    all_adversities, " + ",
+    moderator_var, " + ",
+    all_interactions, " + ",
+    paste(control_vars, collapse = " + ")
+  )
+  
+  # Fit SEM with clustering and FIML
+  fit <- tryCatch({
+    sem(model_syntax, data = data,
+        cluster = c("family_id", "site_id"),
+        estimator = "MLR", 
+        se = "robust",
+        missing = "ML")  # FIML for missing data
+  }, error = function(e) NULL)
+  
+  if (is.null(fit)) {
+    return(data.frame(
+      outcome = rep(outcome_var, 13),
+      moderator = rep(moderator_var, 13),
+      adversity = individual_adversities,
+      adversity_b = rep(NA, 13), adversity_se = rep(NA, 13), adversity_p = rep(NA, 13),
+      moderator_b = rep(NA, 13), moderator_se = rep(NA, 13), moderator_p = rep(NA, 13),
+      int_b = rep(NA, 13), int_se = rep(NA, 13), int_p = rep(NA, 13),
+      converged = rep(FALSE, 13)
+    ))
+  }
+  
+  # Extract parameters
+  params <- parameterEstimates(fit)
+  
+  # Get moderator main effect
+  mod_row <- params[params$lhs == outcome_var & params$op == "~" & params$rhs == moderator_var, ]
+  
+  # Extract results for each adversity
+  results_list <- list()
+  for(i in 1:13) {
+    adv_row <- params[params$lhs == outcome_var & params$op == "~" & 
+                      params$rhs == individual_adversities[i], ]
+    int_row <- params[params$lhs == outcome_var & params$op == "~" & 
+                      params$rhs == interaction_terms[i], ]
+    
+    results_list[[i]] <- data.frame(
+      outcome = outcome_var,
+      moderator = moderator_var,
+      adversity = individual_adversities[i],
+      adversity_b = if(nrow(adv_row) > 0) adv_row$est else NA,
+      adversity_se = if(nrow(adv_row) > 0) adv_row$se else NA,
+      adversity_p = if(nrow(adv_row) > 0) adv_row$pvalue else NA,
+      moderator_b = if(nrow(mod_row) > 0) mod_row$est else NA,
+      moderator_se = if(nrow(mod_row) > 0) mod_row$se else NA,
+      moderator_p = if(nrow(mod_row) > 0) mod_row$pvalue else NA,
+      int_b = if(nrow(int_row) > 0) int_row$est else NA,
+      int_se = if(nrow(int_row) > 0) int_row$se else NA,
+      int_p = if(nrow(int_row) > 0) int_row$pvalue else NA,
+      converged = TRUE
+    )
+  }
+  
+  return(bind_rows(results_list))
+}
+
+# =============================================================================
+# RUN T1 ANALYSES
+# =============================================================================
+
+cat("=== T1 MULTI-TYPE MODERATION ===\n")
+multitype_t1_results <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t1)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_multitype_school_moderation_sem(moderation_sample, outcome, 
+                                                   moderators_t1[[mod_name]], control_vars)
+    result$timepoint <- "T1"
+    result$moderator_name <- mod_name
+    multitype_t1_results[[model_count]] <- result
+  }
+}
+
+cat("\n=== T1 INDIVIDUAL ADVERSITY MODERATION ===\n")
+individual_t1_results <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t1)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_individual_school_moderation_sem(moderation_sample, outcome, 
+                                                    moderators_t1[[mod_name]], control_vars)
+    result$timepoint <- "T1"
+    result$moderator_name <- mod_name
+    individual_t1_results[[model_count]] <- result
+  }
+}
+
+# =============================================================================
+# RUN T3 ANALYSES
+# =============================================================================
+
+cat("\n=== T3 MULTI-TYPE MODERATION ===\n")
+multitype_t3_results <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t3)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_multitype_school_moderation_sem(moderation_sample, outcome, 
+                                                   moderators_t3[[mod_name]], control_vars)
+    result$timepoint <- "T3"
+    result$moderator_name <- mod_name
+    multitype_t3_results[[model_count]] <- result
+  }
+}
+
+cat("\n=== T3 INDIVIDUAL ADVERSITY MODERATION ===\n")
+individual_t3_results <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t3)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_individual_school_moderation_sem(moderation_sample, outcome, 
+                                                    moderators_t3[[mod_name]], control_vars)
+    result$timepoint <- "T3"
+    result$moderator_name <- mod_name
+    individual_t3_results[[model_count]] <- result
+  }
+}
+
+# =============================================================================
+# COMBINE AND APPLY FDR CORRECTION 
+# =============================================================================
+# Multi-type: FDR by outcome (not by moderator-outcome combo)
+multitype_all <- bind_rows(multitype_t1_results, multitype_t3_results) %>%
+  group_by(outcome) %>%  # Group by OUTCOME only
+  mutate(
+    # Combine single and multiple p-values within each outcome
+    combined_int_p = list(c(single_int_p, multiple_int_p)),
+    combined_int_p_fdr = map(combined_int_p, ~ p.adjust(.x, method = "BH")),
+    single_int_p_fdr = map_dbl(combined_int_p_fdr, ~ .x[1]),
+    multiple_int_p_fdr = map_dbl(combined_int_p_fdr, ~ .x[2])
+  ) %>%
+  select(-combined_int_p, -combined_int_p_fdr) %>%
+  ungroup()
+
+# Individual: FDR by outcome (not by moderator-outcome combo)
+individual_all <- bind_rows(individual_t1_results, individual_t3_results) %>%
+  group_by(outcome) %>%  # Group by OUTCOME only
+  mutate(
+    int_p_fdr = p.adjust(int_p, method = "BH")
+  ) %>%
+  ungroup()
+
+# Check if results changed
+cat("\n=== CORRECTED MODERATION RESULTS ===\n")
+cat("Multi-type moderation:\n")
+cat("  Significant single-type (FDR):", sum(multitype_all$single_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+cat("  Significant multi-type (FDR):", sum(multitype_all$multiple_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+cat("\nIndividual moderation:\n")
+cat("  Significant interactions (FDR):", sum(individual_all$int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+# Show any significant results
+sig_individual_mod <- individual_all %>%
+  filter(int_p_fdr < 0.05) %>%
+  select(moderator_name, timepoint, adversity, outcome, int_b, int_p, int_p_fdr)
+
+if(nrow(sig_individual_mod) > 0) {
+  cat("\nSignificant moderation effects:\n")
+  print(sig_individual_mod)
+}
+# Save results
+write_csv(multitype_all, "school_moderation_multitype_SEM.csv")
+write_csv(individual_all, "school_moderation_individual_SEM.csv")
+
+# =============================================================================
+# SUMMARY
+# =============================================================================
+
+cat("\n=== RESULTS SUMMARY ===\n")
+cat("Multi-type moderation:\n")
+cat("  Total models:", nrow(multitype_all), "\n")
+cat("  Significant single-type interactions (FDR):", sum(multitype_all$single_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+cat("  Significant multi-type interactions (FDR):", sum(multitype_all$multiple_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+cat("\nIndividual adversity moderation:\n")
+cat("  Total tests:", nrow(individual_all), "\n")
+cat("  Significant interactions (FDR):", sum(individual_all$int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+cat("\n✓ School moderation analysis complete (SEM approach with proper FDR)!\n")
+
+# Save results
+write_csv(multitype_all, "school_moderation_multitype_SEM.csv")
+write_csv(individual_all, "school_moderation_individual_SEM.csv")
+
+# =============================================================================
+# DETAILED SUMMARY WITH SIGNIFICANT RESULTS
+# =============================================================================
+
+cat("\n=== RESULTS SUMMARY ===\n")
+
+# Multi-type summary
+cat("Multi-type moderation:\n")
+cat("  Total models:", nrow(multitype_all), "\n")
+cat("  Significant single-type interactions (FDR):", sum(multitype_all$single_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+cat("  Significant multi-type interactions (FDR):", sum(multitype_all$multiple_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+# Show significant multi-type results
+sig_multitype <- multitype_all %>%
+  filter(single_int_p_fdr < 0.05 | multiple_int_p_fdr < 0.05) %>%
+  select(moderator_name, timepoint, outcome, single_int_b, single_int_p_fdr, 
+         multiple_int_b, multiple_int_p_fdr) %>%
+  arrange(outcome, moderator_name, timepoint)
+
+if(nrow(sig_multitype) > 0) {
+  cat("\nSignificant multi-type interactions:\n")
+  for(i in 1:nrow(sig_multitype)) {
+    row <- sig_multitype[i,]
+    cat(sprintf("  %s (%s) × %s:\n", row$moderator_name, row$timepoint, row$outcome))
+    if(row$single_int_p_fdr < 0.05) {
+      cat(sprintf("    Single-type: β = %.4f, p(FDR) = %.4f\n", 
+                  row$single_int_b, row$single_int_p_fdr))
+    }
+    if(row$multiple_int_p_fdr < 0.05) {
+      cat(sprintf("    Multi-type: β = %.4f, p(FDR) = %.4f\n", 
+                  row$multiple_int_b, row$multiple_int_p_fdr))
+    }
+  }
+} else {
+  cat("\nNo significant multi-type interactions found.\n")
+}
+
+# Individual adversity summary
+cat("\n\nIndividual adversity moderation:\n")
+cat("  Total tests:", nrow(individual_all), "\n")
+cat("  Significant interactions (FDR):", sum(individual_all$int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+# Show significant individual results
+sig_individual <- individual_all %>%
+  filter(int_p_fdr < 0.05) %>%
+  select(moderator_name, timepoint, outcome, adversity, int_b, int_p_fdr) %>%
+  arrange(outcome, moderator_name, timepoint, int_p_fdr)
+
+if(nrow(sig_individual) > 0) {
+  cat("\nSignificant individual adversity interactions:\n")
+  for(i in 1:nrow(sig_individual)) {
+    row <- sig_individual[i,]
+    adv_clean <- gsub("CM_", "", row$adversity)
+    adv_clean <- gsub("_", " ", adv_clean)
+    cat(sprintf("  %s (%s) × %s × %s: β = %.4f, p(FDR) = %.4f\n",
+                row$moderator_name, row$timepoint, adv_clean, row$outcome,
+                row$int_b, row$int_p_fdr))
+  }
+} else {
+  cat("\nNo significant individual adversity interactions found.\n")
+}
+
+# Save significant results separately
+if(nrow(sig_multitype) > 0) {
+  write_csv(sig_multitype, "school_moderation_significant_multitype.csv")
+}
+if(nrow(sig_individual) > 0) {
+  write_csv(sig_individual, "school_moderation_significant_individual.csv")
+}
+
+cat("\n✓ School moderation analysis complete (SEM approach)!\n")
+```
+
+```{r cumulative-adversity-setup}
+# =============================================================================
+# SUPPLEMENTARY ANALYSIS: CUMULATIVE ADVERSITY (BASELINE TO 3-YEAR FOLLOW-UP)
+# =============================================================================
+
+cat("=== CUMULATIVE ADVERSITY SUPPLEMENTARY ANALYSIS ===\n")
+cat("Measuring adversity exposure from baseline through 3-year follow-up\n")
+cat("Testing whether cumulative burden shows different moderation patterns\n\n")
+
+# Load the longitudinal adversity data
+ela_in_abcd <- readRDS("ela_in_abcd.rds")
+
+# Define the 13 adversity domains (matching your baseline analysis)
+adversity_domains <- c(
+  "CM_physical_abuse" = c("ksads_ptsd_raw_761_p", "ksads_ptsd_raw_762_p", "ksads_ptsd_raw_763_p", 
+                          "ksads_ptsd_raw_764_p", "ksads_ptsd_raw_765_p"),
+  "CM_sexual_abuse" = c("ksads_ptsd_raw_767_p", "ksads_ptsd_raw_768_p", "ksads_ptsd_raw_769_p"),
+  "CM_emotional_abuse" = c("fes_youth_q5"),
+  "CM_physical_neglect" = c("demo_fam_exp1_v2", "demo_fam_exp6_v2", "demo_fam_exp7_v2"),
+  "CM_emotional_neglect" = c("crpbi_y_ss_parent_ace"),
+  "CM_divorce" = c("ple_separ_p", "ple_separ_y"),
+  "CM_domestic_violence" = c("ksads_ptsd_raw_766_p"),
+  "CM_parental_mental_illness" = c("ple_mh_p", "ple_mh_y", "asr_scr_totprob_t_ace", 
+                                    "famhx_ss_momdad_dprs_p", "famhx_ss_momdad_scd_p", 
+                                    "famhx_ss_momdad_ma_p", "famhx_ss_momdad_vs_p", 
+                                    "famhx_ss_momdad_hspd_p"),
+  "CM_parental_incarceration" = c("ple_arrest_p", "ple_arrest_y", "ple_law_p", 
+                                   "ple_law_y", "ple_jail_p", "ple_jail_y"),
+  "CM_parental_substance_use" = c("ple_sud_p", "ple_sud_y", "asr_q06_p_ace", 
+                                   "famhx_ss_momdad_alc_p", "famhx_ss_momdad_dg_p"),
+  "CM_community_violence" = c("ksads_ptsd_raw_756_p", "ksads_ptsd_raw_757_p", 
+                               "ksads_ptsd_raw_758_p", "ksads_ptsd_raw_759_p", 
+                               "ksads_ptsd_raw_760_p"),
+  "CM_safety_concerns" = c("neighborhood2r_p_ela", "neighborhood3r_p_ela", 
+                            "nbh_crime_y_ela", "ple_victim_p", "ple_victim_y"),
+  "CM_resource_scarcity" = c("demo_fam_exp2_v2", "demo_fam_exp3_v2", 
+                              "demo_fam_exp4_v2", "demo_fam_exp5_v2")
+)
+
+# Function to determine if adversity was "ever experienced" across timepoints
+create_cumulative_adversity <- function(data, domain_name, variables) {
+  
+  # Extract data from baseline through 3-year follow-up
+  timepoints <- c("baseline_year_1_arm_1", "1_year_follow_up_y_arm_1", 
+                  "2_year_follow_up_y_arm_1", "3_year_follow_up_y_arm_1")
+  
+  cumulative_data <- data %>%
+    filter(eventname %in% timepoints) %>%
+    select(src_subject_id, eventname, all_of(variables)) %>%
+    group_by(src_subject_id) %>%
+    summarise(
+      # If ANY variable at ANY timepoint = 1, code as "ever experienced"
+      ever_experienced = as.numeric(
+        max(c_across(all_of(variables)), na.rm = TRUE) > 0
+      ),
+      .groups = "drop"
+    ) %>%
+    # Handle cases where all values were NA
+    mutate(ever_experienced = ifelse(is.infinite(ever_experienced), NA, ever_experienced))
+  
+  # Rename column to domain name
+  colnames(cumulative_data)[2] <- domain_name
+  
+  return(cumulative_data)
+}
+
+# Create cumulative adversity indicators for each domain
+cat("Creating cumulative adversity indicators...\n")
+
+cumulative_adversities_list <- list()
+
+for(domain in names(adversity_domains)) {
+  cat("  Processing:", domain, "\n")
+  cumulative_adversities_list[[domain]] <- create_cumulative_adversity(
+    ela_in_abcd, 
+    domain, 
+    adversity_domains[[domain]]
+  )
+}
+
+# Merge all domains together
+cumulative_adversities <- cumulative_adversities_list[[1]]
+for(i in 2:length(cumulative_adversities_list)) {
+  cumulative_adversities <- cumulative_adversities %>%
+    left_join(cumulative_adversities_list[[i]], by = "src_subject_id")
+}
+
+# Create categorical adversity variable
+cumulative_adversities <- cumulative_adversities %>%
+  mutate(
+    # Count total adversity types
+    num_adversities = rowSums(select(., starts_with("CM_")), na.rm = TRUE),
+    
+    # Create categorical variable
+    adversity_category_cumulative = case_when(
+      num_adversities == 0 ~ 0,   # No adversities
+      num_adversities == 1 ~ 1,   # Single type
+      num_adversities >= 2 ~ 2    # Multiple types
+    ),
+    
+    # Create dummy variables
+    adv_single = as.numeric(adversity_category_cumulative == 1),
+    adv_multiple = as.numeric(adversity_category_cumulative == 2)
+  )
+
+cat("\n=== CUMULATIVE ADVERSITY DISTRIBUTION ===\n")
+print(table(cumulative_adversities$adversity_category_cumulative, useNA = "always"))
+cat("Single type:", sum(cumulative_adversities$adv_single, na.rm = TRUE), "\n")
+cat("Multiple types:", sum(cumulative_adversities$adv_multiple, na.rm = TRUE), "\n")
+
+# Save cumulative adversity data
+write_csv(cumulative_adversities, "cumulative_adversities_bs_to_yr3.csv")
+cat("\nCumulative adversity data saved\n")
+```
+
+```{r supplementary analysis sample}
+
+# =============================================================================
+# CREATE ANALYSIS SAMPLE FOR CUMULATIVE ADVERSITY
+# =============================================================================
+
+cat("\n=== CREATING CUMULATIVE ADVERSITY ANALYSIS SAMPLE ===\n")
+
+# Start with your existing moderation sample structure
+cumulative_sample <- expectancy_data %>%
+  filter(!is.na(global_positive_expectancy) & !is.na(global_negative_expectancy)) %>%
+  inner_join(cumulative_adversities, by = "src_subject_id") %>%  # Use cumulative instead of baseline
+  inner_join(control_data, by = "src_subject_id") %>%
+  left_join(school_t1_data, by = "src_subject_id") %>%
+  left_join(school_t3_data, by = "src_subject_id") %>%
+  mutate(
+    age_t4_years = coalesce(age_t4_years.x, age_t4_years.y),
+    sex_female = ifelse(sex == "Female", 1, 0)
+  ) %>%
+  filter(
+    !is.na(age_t4_years) & !is.na(sex),
+    !is.na(adversity_category_cumulative)
+  )
+
+n_cumulative <- nrow(cumulative_sample)
+cat("Cumulative adversity sample:", n_cumulative, "participants\n")
+
+# Compare distributions
+cat("\n=== COMPARING BASELINE VS CUMULATIVE ADVERSITY ===\n")
+cat("Baseline adversity distribution:\n")
+print(table(moderation_sample$adversity_category))
+
+cat("\nCumulative adversity distribution (baseline to 3-year):\n")
+print(table(cumulative_sample$adversity_category_cumulative))
+
+# Check how many participants changed categories
+comparison <- moderation_sample %>%
+  select(src_subject_id, adversity_category) %>%
+  inner_join(
+    cumulative_sample %>% select(src_subject_id, adversity_category_cumulative),
+    by = "src_subject_id"
+  ) %>%
+  mutate(
+    category_change = adversity_category != adversity_category_cumulative
+  )
+
+cat("\nParticipants who changed adversity category:", sum(comparison$category_change, na.rm = TRUE), "\n")
+cat("Percentage changed:", round(100 * mean(comparison$category_change, na.rm = TRUE), 1), "%\n")
+```
+
+```{r supplementary analysis moderation}
+# =============================================================================
+# RUN MODERATION ANALYSIS WITH CUMULATIVE ADVERSITY
+# =============================================================================
+
+cat("\n=== CUMULATIVE ADVERSITY MODERATION ANALYSIS ===\n")
+cat("Testing school moderation with adversities from baseline to 3-year follow-up\n\n")
+
+# Use the same variables as primary analysis
+expectancy_outcomes <- c("global_positive_expectancy", "global_negative_expectancy")
+control_vars <- c("age_t4_years", "sex_female", "income_numeric")
+
+moderators_t1 <- list(
+  connectedness_t1 = "school_connectedness_t1",
+  environment_t1 = "school_environment_t1"
+)
+
+moderators_t3 <- list(
+  connectedness_t3 = "school_connectedness_t3",
+  environment_t3 = "school_environment_t3"
+)
+
+# Run T1 analyses
+cat("=== T1 CUMULATIVE MULTI-TYPE MODERATION ===\n")
+cumulative_multitype_t1 <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t1)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_multitype_school_moderation_sem(cumulative_sample, outcome, 
+                                                   moderators_t1[[mod_name]], control_vars)
+    result$timepoint <- "T1"
+    result$moderator_name <- mod_name
+    cumulative_multitype_t1[[model_count]] <- result
+  }
+}
+
+# Run T3 analyses
+cat("\n=== T3 CUMULATIVE MULTI-TYPE MODERATION ===\n")
+cumulative_multitype_t3 <- list()
+model_count <- 0
+
+for(mod_name in names(moderators_t3)) {
+  for(outcome in expectancy_outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", mod_name, "×", outcome, "\n")
+    
+    result <- run_multitype_school_moderation_sem(cumulative_sample, outcome, 
+                                                   moderators_t3[[mod_name]], control_vars)
+    result$timepoint <- "T3"
+    result$moderator_name <- mod_name
+    cumulative_multitype_t3[[model_count]] <- result
+  }
+}
+
+# Combine and apply FDR
+cumulative_multitype_all <- bind_rows(cumulative_multitype_t1, cumulative_multitype_t3) %>%
+  group_by(outcome) %>%
+  mutate(
+    combined_int_p = list(c(single_int_p, multiple_int_p)),
+    combined_int_p_fdr = map(combined_int_p, ~ p.adjust(.x, method = "BH")),
+    single_int_p_fdr = map_dbl(combined_int_p_fdr, ~ .x[1]),
+    multiple_int_p_fdr = map_dbl(combined_int_p_fdr, ~ .x[2])
+  ) %>%
+  select(-combined_int_p, -combined_int_p_fdr) %>%
+  ungroup()
+
+# Save results
+write_csv(cumulative_multitype_all, "cumulative_moderation_multitype_SEM.csv")
+
+# Summary
+cat("\n=== CUMULATIVE ADVERSITY RESULTS ===\n")
+cat("Multi-type moderation:\n")
+cat("  Significant single-type interactions (FDR):", 
+    sum(cumulative_multitype_all$single_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+cat("  Significant multi-type interactions (FDR):", 
+    sum(cumulative_multitype_all$multiple_int_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+# Show any significant results
+sig_cumulative <- cumulative_multitype_all %>%
+  filter(single_int_p_fdr < 0.05 | multiple_int_p_fdr < 0.05)
+
+if(nrow(sig_cumulative) > 0) {
+  cat("\nSignificant interactions found:\n")
+  print(sig_cumulative %>% select(moderator_name, timepoint, outcome, 
+                                   single_int_p_fdr, multiple_int_p_fdr))
+} else {
+  cat("\nNo significant interactions found (consistent with primary analysis)\n")
+}
+
+cat("\nSupplementary analysis complete\n")
+```
+
+```{r mediation-setup}
+# =============================================================================
+# MEDIATION ANALYSIS: SCHOOL FACTORS AS MEDIATORS
+# =============================================================================
+
+library(lavaan)
+library(tidyverse)
+
+cat("=== SCHOOL MEDIATION ANALYSIS ===\n")
+cat("Testing whether adversity affects expectancies through school experiences\n")
+cat("Pathway: Adversity (baseline) → School (T1/T3) → Expectancies (T4)\n\n")
+
+# Use the same sample as primary moderation analysis
+mediation_sample <- moderation_sample
+
+cat("Analysis sample: N =", nrow(mediation_sample), "\n\n")
+```
+
+```{r mediation models}
+# =============================================================================
+# DEFINE MEDIATION MODELS
+# =============================================================================
+
+# We'll test two mediation pathways:
+# 1. Adversity → School T1 → Expectancies T4
+# 2. Adversity → School T3 → Expectancies T4
+
+# Controls (same as moderation analysis)
+control_vars_mediation <- c("age_t4_years", "sex_female", "income_numeric")
+
+# Function to run mediation analysis using SEM with BOTH adversity dummies (corrected)
+run_mediation_sem_combined <- function(data, mediator_var, outcome_var, controls) {
+  
+  # Build path model with BOTH adversity dummies simultaneously
+  # a1 path: single-type adversity → mediator
+  # a2 path: multi-type adversity → mediator
+  # b path: mediator → outcome (controlling for both adversities)
+  # c1 path: single-type → outcome (direct effect)
+  # c2 path: multi-type → outcome (direct effect)
+  
+  model_syntax <- paste0(
+    # Mediator regression with BOTH adversity dummies
+    mediator_var, " ~ a1*adv_single + a2*adv_multiple + ", 
+    paste(controls, collapse = " + "), "\n",
+    
+    # Outcome regression with BOTH adversity dummies
+    outcome_var, " ~ b*", mediator_var, " + c1*adv_single + c2*adv_multiple + ", 
+    paste(controls, collapse = " + "), "\n",
+    
+    # Define indirect effects for EACH adversity type
+    "indirect_single := a1*b\n",
+    "indirect_multiple := a2*b\n",
+    
+    # Define total effects for EACH adversity type
+    "total_single := c1 + (a1*b)\n",
+    "total_multiple := c2 + (a2*b)"
+  )
+  
+  # Fit model with clustering
+  fit <- tryCatch({
+    sem(model_syntax, data = data,
+        cluster = c("family_id", "site_id"),
+        estimator = "MLR",
+        se = "robust",
+        missing = "ML")
+  }, error = function(e) NULL)
+  
+  if (is.null(fit)) {
+    return(data.frame(
+      adversity = c("adv_single", "adv_multiple"),
+      mediator = mediator_var,
+      outcome = outcome_var,
+      a_path_b = NA, a_path_se = NA, a_path_p = NA,
+      b_path_b = NA, b_path_se = NA, b_path_p = NA,
+      cprime_b = NA, cprime_se = NA, cprime_p = NA,
+      indirect_b = NA, indirect_se = NA, indirect_p = NA,
+      total_b = NA, total_se = NA, total_p = NA,
+      converged = FALSE
+    ))
+  }
+  
+  # Extract parameters
+  params <- parameterEstimates(fit)
+  
+  # Helper to extract specific parameter
+  get_param <- function(label) {
+    row <- params[params$label == label, ]
+    if(nrow(row) == 0) return(c(est = NA, se = NA, pvalue = NA))
+    return(c(est = row$est, se = row$se, pvalue = row$pvalue))
+  }
+  
+  # Get b path (same for both adversity types)
+  b_path <- get_param("b")
+  
+  # Return TWO rows - one for each adversity type
+  return(data.frame(
+    adversity = c("adv_single", "adv_multiple"),
+    mediator = mediator_var,
+    outcome = outcome_var,
+    
+    # a paths (different for each)
+    a_path_b = c(get_param("a1")["est"], get_param("a2")["est"]),
+    a_path_se = c(get_param("a1")["se"], get_param("a2")["se"]),
+    a_path_p = c(get_param("a1")["pvalue"], get_param("a2")["pvalue"]),
+    
+    # b path (same for both)
+    b_path_b = c(b_path["est"], b_path["est"]),
+    b_path_se = c(b_path["se"], b_path["se"]),
+    b_path_p = c(b_path["pvalue"], b_path["pvalue"]),
+    
+    # c' paths (different for each)
+    cprime_b = c(get_param("c1")["est"], get_param("c2")["est"]),
+    cprime_se = c(get_param("c1")["se"], get_param("c2")["se"]),
+    cprime_p = c(get_param("c1")["pvalue"], get_param("c2")["pvalue"]),
+    
+    # Indirect effects (different for each)
+    indirect_b = c(get_param("indirect_single")["est"], get_param("indirect_multiple")["est"]),
+    indirect_se = c(get_param("indirect_single")["se"], get_param("indirect_multiple")["se"]),
+    indirect_p = c(get_param("indirect_single")["pvalue"], get_param("indirect_multiple")["pvalue"]),
+    
+    # Total effects (different for each)
+    total_b = c(get_param("total_single")["est"], get_param("total_multiple")["est"]),
+    total_se = c(get_param("total_single")["se"], get_param("total_multiple")["se"]),
+    total_p = c(get_param("total_single")["pvalue"], get_param("total_multiple")["pvalue"]),
+    
+    converged = TRUE
+  ))
+}
+
+```
+
+```{r mediation analysis}
+# =============================================================================
+# CATEGORICAL ADVERSITY MEDIATION (MULTI-TYPE)
+# =============================================================================
+
+cat("=== TESTING CATEGORICAL ADVERSITY MEDIATION ===\n\n")
+
+# School mediators by timepoint
+mediators_t1 <- c("school_connectedness_t1", "school_environment_t1")
+mediators_t3 <- c("school_connectedness_t3", "school_environment_t3")
+
+# Outcomes
+outcomes <- c("global_positive_expectancy", "global_negative_expectancy")
+
+# Run all combinations for T1
+cat("=== T1 MEDIATION MODELS ===\n")
+mediation_t1_results <- list()
+model_count <- 0
+
+for(med in mediators_t1) {
+  for(out in outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ": Both adversity types →", med, "→", out, "\n")
+    
+    # This now returns TWO rows (one for single, one for multiple)
+    result <- run_mediation_sem_combined(mediation_sample, med, out, control_vars_mediation)
+    result$timepoint <- "T1"
+    mediation_t1_results[[model_count]] <- result
+  }
+}
+
+# Run all combinations for T3
+cat("\n=== T3 MEDIATION MODELS ===\n")
+mediation_t3_results <- list()
+model_count <- 0
+
+for(med in mediators_t3) {
+  for(out in outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ": Both adversity types →", med, "→", out, "\n")
+    
+    result <- run_mediation_sem_combined(mediation_sample, med, out, control_vars_mediation)
+    result$timepoint <- "T3"
+    mediation_t3_results[[model_count]] <- result
+  }
+}
+
+# Combine results
+mediation_categorical_all <- bind_rows(mediation_t1_results, mediation_t3_results)
+
+# Apply FDR correction to indirect effects (the key test)
+mediation_categorical_all <- mediation_categorical_all %>%
+  mutate(indirect_p_fdr = p.adjust(indirect_p, method = "BH"))
+
+# Save results
+write_csv(mediation_categorical_all, "school_mediation_categorical_SEM.csv")
+
+
+# =============================================================================
+# DETAILED CATEGORICAL MEDIATION SUMMARY
+# =============================================================================
+
+cat("\n=== CATEGORICAL ADVERSITY MEDIATION RESULTS ===\n\n")
+
+# Summarize significant indirect effects
+sig_indirect <- mediation_categorical_all %>%
+  filter(indirect_p_fdr < 0.05) %>%
+  select(adversity, mediator, outcome, timepoint, 
+         a_path_b, a_path_p, b_path_b, b_path_p, 
+         indirect_b, indirect_p_fdr, cprime_b, cprime_p, total_b)
+
+if(nrow(sig_indirect) > 0) {
+  cat("Significant mediation pathways (FDR-corrected):\n\n")
+  for(i in 1:nrow(sig_indirect)) {
+    row <- sig_indirect[i,]
+    
+    # Clean adversity label
+    adv_label <- ifelse(row$adversity == "adv_single", "Single-type adversity", "Multi-type adversity")
+    
+    cat(sprintf("%s → %s (%s) → %s:\n", 
+                adv_label, row$mediator, row$timepoint, row$outcome))
+    cat(sprintf("  a path (adversity→school): β = %.4f, p = %.4f\n", 
+                row$a_path_b, row$a_path_p))
+    cat(sprintf("  b path (school→expectancy): β = %.4f, p = %.4f\n", 
+                row$b_path_b, row$b_path_p))
+    cat(sprintf("  c' path (direct effect): β = %.4f, p = %.4f\n",
+                row$cprime_b, row$cprime_p))
+    cat(sprintf("  Indirect effect: β = %.4f, p(FDR) = %.4f\n", 
+                row$indirect_b, row$indirect_p_fdr))
+    cat(sprintf("  Total effect: β = %.4f\n\n", row$total_b))
+  }
+  
+  # Save detailed results
+  write_csv(sig_indirect, "school_mediation_significant_categorical_detailed.csv")
+} else {
+  cat("No significant mediation effects found.\n\n")
+}
+
+# =============================================================================
+# PATTERN ANALYSIS FOR CATEGORICAL MEDIATION
+# =============================================================================
+
+cat("=== CATEGORICAL MEDIATION PATTERN SUMMARY ===\n\n")
+
+# Summary statistics
+cat("Total models tested:", nrow(mediation_categorical_all), "\n")
+cat("Significant indirect effects (p < .05, uncorrected):", 
+    sum(mediation_categorical_all$indirect_p < 0.05, na.rm = TRUE), "\n")
+cat("Significant indirect effects (FDR-corrected):", 
+    sum(mediation_categorical_all$indirect_p_fdr < 0.05, na.rm = TRUE), "\n\n")
+
+# Check component paths
+sig_a_path <- sum(mediation_categorical_all$a_path_p < 0.05, na.rm = TRUE)
+sig_b_path <- sum(mediation_categorical_all$b_path_p < 0.05, na.rm = TRUE)
+sig_cprime <- sum(mediation_categorical_all$cprime_p < 0.05, na.rm = TRUE)
+
+cat("Component path significance:\n")
+cat("  a paths (adversity→school):", sig_a_path, "/", nrow(mediation_categorical_all), "\n")
+cat("  b paths (school→expectancy):", sig_b_path, "/", nrow(mediation_categorical_all), "\n")
+cat("  c' paths (direct effects):", sig_cprime, "/", nrow(mediation_categorical_all), "\n\n")
+
+# Pattern by adversity type
+if(nrow(sig_indirect) > 0) {
+  cat("Mediation by adversity type:\n")
+  adv_summary <- sig_indirect %>%
+    mutate(adv_clean = ifelse(adversity == "adv_single", "Single-type", "Multi-type")) %>%
+    group_by(adv_clean) %>%
+    summarise(
+      n_pathways = n(),
+      mean_indirect = mean(abs(indirect_b)),
+      .groups = "drop"
+    )
+  print(adv_summary)
+  
+  # Pattern by mediator
+  cat("\n\nMediation by school factor:\n")
+  mediator_summary <- sig_indirect %>%
+    group_by(mediator, timepoint) %>%
+    summarise(
+      n_pathways = n(),
+      mean_indirect = mean(abs(indirect_b)),
+      .groups = "drop"
+    ) %>%
+    arrange(desc(n_pathways))
+  print(mediator_summary)
+  
+  # Pattern by outcome
+  cat("\n\nMediation by outcome:\n")
+  outcome_summary <- sig_indirect %>%
+    group_by(outcome) %>%
+    summarise(
+      n_pathways = n(),
+      mean_indirect = mean(abs(indirect_b)),
+      .groups = "drop"
+    )
+  print(outcome_summary)
+  
+  # Direction analysis
+  cat("\n\nDirection of mediation effects:\n")
+  cat("  Positive indirect effects (worse school→more risk):", 
+      sum(sig_indirect$indirect_b > 0), "\n")
+  cat("  Negative indirect effects (unexpected direction):", 
+      sum(sig_indirect$indirect_b < 0), "\n")
+  
+  # Effect size summary
+  cat("\n\nIndirect effect sizes:\n")
+  cat("  Mean |β|:", round(mean(abs(sig_indirect$indirect_b)), 4), "\n")
+  cat("  Median |β|:", round(median(abs(sig_indirect$indirect_b)), 4), "\n")
+  cat("  Range:", round(min(abs(sig_indirect$indirect_b)), 4), "to",
+      round(max(abs(sig_indirect$indirect_b)), 4), "\n")
+  
+  # Proportion mediated (where both indirect and total are significant)
+  sig_with_total <- sig_indirect %>%
+    filter(!is.na(total_b) & total_b != 0) %>%
+    mutate(prop_mediated = abs(indirect_b / total_b))
+  
+  if(nrow(sig_with_total) > 0) {
+    cat("\n\nProportion of effect mediated by school:\n")
+    cat("  Mean proportion:", round(mean(sig_with_total$prop_mediated, na.rm = TRUE), 3), "\n")
+    cat("  Median proportion:", round(median(sig_with_total$prop_mediated, na.rm = TRUE), 3), "\n")
+  }
+}
+
+cat("\n\nCategorical mediation analysis complete\n")
+```
+
+```{r individual mediation}
+# =============================================================================
+# INDIVIDUAL ADVERSITY MEDIATION (EXPLORATORY)
+# =============================================================================
+
+cat("\n=== TESTING INDIVIDUAL ADVERSITY MEDIATION ===\n")
+cat("Testing whether specific adversity types show mediation patterns\n")
+cat("All 13 adversities tested simultaneously in each model\n\n")
+
+# Individual adversities
+individual_adversities <- c(
+  "CM_physical_abuse", "CM_sexual_abuse", "CM_emotional_abuse",
+  "CM_physical_neglect", "CM_emotional_neglect", "CM_divorce",
+  "CM_domestic_violence", "CM_parental_mental_illness", 
+  "CM_parental_incarceration", "CM_parental_substance_use",
+  "CM_community_violence", "CM_safety_concerns", "CM_resource_scarcity"
+)
+
+# Function to run mediation with ALL adversities in one model
+run_mediation_sem_all_adversities <- function(data, mediator_var, outcome_var, controls) {
+  
+  # Build paths for all 13 adversities
+  a_paths <- paste0("a", 1:13, "*", individual_adversities, collapse = " + ")
+  cp_paths <- paste0("cp", 1:13, "*", individual_adversities, collapse = " + ")
+  
+  # Build SEM model syntax
+  model_syntax <- paste0(
+    # a-paths: All adversities → Mediator
+    mediator_var, " ~ ", a_paths, " + ", paste(controls, collapse = " + "), "\n",
+    
+    # b-path and c'-paths: Mediator → Outcome, Direct effects
+    outcome_var, " ~ b*", mediator_var, " + ", cp_paths, " + ", paste(controls, collapse = " + "), "\n",
+    
+    # Indirect effects for each adversity
+    paste0("indirect", 1:13, " := a", 1:13, "*b", collapse = "\n"), "\n"
+  )
+  
+  # Fit SEM with clustering and FIML
+  fit <- tryCatch({
+    sem(model_syntax, data = data,
+        cluster = c("family_id", "site_id"),
+        estimator = "MLR",
+        se = "robust",
+        missing = "ML")
+  }, error = function(e) NULL)
+  
+  if (is.null(fit)) {
+    return(data.frame(
+      mediator = rep(mediator_var, 13),
+      outcome = rep(outcome_var, 13),
+      adversity = individual_adversities,
+      a_path_b = rep(NA, 13), a_path_se = rep(NA, 13), a_path_p = rep(NA, 13),
+      b_path_b = rep(NA, 13), b_path_se = rep(NA, 13), b_path_p = rep(NA, 13),
+      cprime_b = rep(NA, 13), cprime_se = rep(NA, 13), cprime_p = rep(NA, 13),
+      indirect_b = rep(NA, 13), indirect_se = rep(NA, 13), indirect_p = rep(NA, 13),
+      converged = rep(FALSE, 13)
+    ))
+  }
+  
+  # Extract parameters
+  params <- parameterEstimates(fit)
+  
+  # Get b-path (shared across all adversities)
+  b_row <- params[params$label == "b", ]
+  b_path_b <- if(nrow(b_row) > 0) b_row$est else NA
+  b_path_se <- if(nrow(b_row) > 0) b_row$se else NA
+  b_path_p <- if(nrow(b_row) > 0) b_row$pvalue else NA
+  
+  # Extract results for each adversity
+  results_list <- list()
+  for(i in 1:13) {
+    a_row <- params[params$label == paste0("a", i), ]
+    cp_row <- params[params$label == paste0("cp", i), ]
+    indirect_row <- params[params$label == paste0("indirect", i), ]
+    
+    results_list[[i]] <- data.frame(
+      mediator = mediator_var,
+      outcome = outcome_var,
+      adversity = individual_adversities[i],
+      a_path_b = if(nrow(a_row) > 0) a_row$est else NA,
+      a_path_se = if(nrow(a_row) > 0) a_row$se else NA,
+      a_path_p = if(nrow(a_row) > 0) a_row$pvalue else NA,
+      b_path_b = b_path_b,
+      b_path_se = b_path_se,
+      b_path_p = b_path_p,
+      cprime_b = if(nrow(cp_row) > 0) cp_row$est else NA,
+      cprime_se = if(nrow(cp_row) > 0) cp_row$se else NA,
+      cprime_p = if(nrow(cp_row) > 0) cp_row$pvalue else NA,
+      indirect_b = if(nrow(indirect_row) > 0) indirect_row$est else NA,
+      indirect_se = if(nrow(indirect_row) > 0) indirect_row$se else NA,
+      indirect_p = if(nrow(indirect_row) > 0) indirect_row$pvalue else NA,
+      converged = TRUE
+    )
+  }
+  
+  return(bind_rows(results_list))
+}
+# Run T1 individual mediation
+cat("=== T1 INDIVIDUAL MEDIATION ===\n")
+individual_t1_results <- list()
+model_count <- 0
+
+for(med in mediators_t1) {
+  for(out in outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", med, "→", out, "\n")
+    
+    result <- run_mediation_sem_all_adversities(mediation_sample, med, out, control_vars_mediation)
+    result$timepoint <- "T1"
+    individual_t1_results[[model_count]] <- result
+  }
+}
+
+# Run T3 individual mediation
+cat("\n=== T3 INDIVIDUAL MEDIATION ===\n")
+individual_t3_results <- list()
+model_count <- 0
+
+for(med in mediators_t3) {
+  for(out in outcomes) {
+    model_count <- model_count + 1
+    cat("Model", model_count, ":", med, "→", out, "\n")
+    
+    result <- run_mediation_sem_all_adversities(mediation_sample, med, out, control_vars_mediation)
+    result$timepoint <- "T3"
+    individual_t3_results[[model_count]] <- result
+  }
+}
+
+# Combine and apply FDR
+mediation_individual_all <- bind_rows(individual_t1_results, individual_t3_results) %>%
+  mutate(indirect_p_fdr = p.adjust(indirect_p, method = "BH"))
+
+write_csv(mediation_individual_all, "school_mediation_individual_SEM.csv")
+
+cat("\n=== INDIVIDUAL ADVERSITY MEDIATION RESULTS ===\n")
+cat("Total models run:", length(individual_t1_results) + length(individual_t3_results), "\n")
+cat("Total effects tested:", nrow(mediation_individual_all), "(8 models × 13 adversities each)\n")
+cat("Significant indirect effects (FDR):", 
+    sum(mediation_individual_all$indirect_p_fdr < 0.05, na.rm = TRUE), "\n")
+
+# Show significant individual mediations
+sig_individual_med <- mediation_individual_all %>%
+  filter(indirect_p_fdr < 0.05) %>%
+  arrange(indirect_p_fdr)
+
+if(nrow(sig_individual_med) > 0) {
+  cat("\nSignificant individual adversity mediations:\n")
+  print(sig_individual_med %>% 
+        select(adversity, mediator, outcome, timepoint, indirect_b, indirect_p_fdr))
+  write_csv(sig_individual_med, "school_mediation_significant_individual.csv")
+}
+
+cat("\nMediation analysis complete\n")
+
+
+# =============================================================================
+# DETAILED INDIVIDUAL MEDIATION RESULTS
+# =============================================================================
+
+cat("\n=== DETAILED INDIVIDUAL ADVERSITY MEDIATION RESULTS ===\n\n")
+
+sig_individual_med <- mediation_individual_all %>%
+  filter(indirect_p_fdr < 0.05) %>%
+  arrange(indirect_p_fdr)
+
+if(nrow(sig_individual_med) > 0) {
+  cat("Significant individual adversity mediation pathways (FDR-corrected):\n\n")
+  
+  for(i in 1:nrow(sig_individual_med)) {
+    row <- sig_individual_med[i,]
+    
+    # Clean adversity name
+    adv_clean <- gsub("CM_", "", row$adversity)
+    adv_clean <- gsub("_", " ", adv_clean)
+    
+    cat(sprintf("%s → %s (%s) → %s:\n", 
+                adv_clean, row$mediator, row$timepoint, row$outcome))
+    cat(sprintf("  a path (adversity→school): β = %.4f, p = %.4f\n", 
+                row$a_path_b, row$a_path_p))
+    cat(sprintf("  b path (school→expectancy): β = %.4f, p = %.4f\n", 
+                row$b_path_b, row$b_path_p))
+    cat(sprintf("  Indirect effect: β = %.4f, p(FDR) = %.4f\n\n", 
+                row$indirect_b, row$indirect_p_fdr))
+  }
+  
+  # Save detailed results
+  write_csv(sig_individual_med, "school_mediation_significant_individual_detailed.csv")
+}
+
+# =============================================================================
+# SUMMARIZE PATTERNS
+# =============================================================================
+
+cat("=== MEDIATION PATTERN SUMMARY ===\n\n")
+
+# Which adversities show mediation?
+adversities_with_mediation <- sig_individual_med %>%
+  distinct(adversity) %>%
+  pull(adversity)
+
+cat("Adversity types showing significant mediation (n =", length(adversities_with_mediation), "):\n")
+for(adv in adversities_with_mediation) {
+  adv_clean <- gsub("CM_", "", adv)
+  adv_clean <- gsub("_", " ", adv_clean)
+  n_pathways <- sum(sig_individual_med$adversity == adv)
+  cat("  -", adv_clean, "(", n_pathways, "pathways)\n")
+}
+
+# Which mediators are most common?
+cat("\n\nMost common mediators:\n")
+mediator_counts <- sig_individual_med %>%
+  group_by(mediator, timepoint) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  arrange(desc(n))
+print(mediator_counts)
+
+# Which outcomes?
+cat("\n\nMediation by outcome:\n")
+outcome_counts <- sig_individual_med %>%
+  group_by(outcome) %>%
+  summarise(n = n(), .groups = "drop")
+print(outcome_counts)
+
+# Direction check
+cat("\n\nDirection of effects:\n")
+cat("Positive indirect effects (adversity→worse school→worse expectancies):", 
+    sum(sig_individual_med$indirect_b > 0, na.rm = TRUE), "\n")
+cat("Negative indirect effects (unexpected direction):", 
+    sum(sig_individual_med$indirect_b < 0, na.rm = TRUE), "\n")
+
+# Effect size summary
+cat("\n\nIndirect effect sizes:\n")
+cat("  Mean |β|:", round(mean(abs(sig_individual_med$indirect_b), na.rm = TRUE), 4), "\n")
+cat("  Median |β|:", round(median(abs(sig_individual_med$indirect_b), na.rm = TRUE), 4), "\n")
+cat("  Range:", round(min(abs(sig_individual_med$indirect_b), na.rm = TRUE), 4), "to",
+    round(max(abs(sig_individual_med$indirect_b), na.rm = TRUE), 4), "\n")
+```
+
+```{r table creation}
+# =============================================================================
+# COMPREHENSIVE MEDIATION TABLES - T1 AND T3
+# Matching manuscript format exactly
+# =============================================================================
+
+library(tidyverse)
+
+# Load data
+categorical_results <- read_csv("school_mediation_categorical_SEM.csv")
+individual_results <- read_csv("school_mediation_individual_SEM.csv")
+
+# =============================================================================
+# HELPER FUNCTION: Format coefficients with significance stars
+# =============================================================================
+
+format_coef <- function(value, p_value) {
+  # Add stars based on uncorrected p-values
+  stars <- case_when(
+    p_value < .001 ~ "***",
+    p_value < .01 ~ "**",
+    p_value < .05 ~ "*",
+    TRUE ~ ""
+  )
+  
+  # Format the number with proper spacing for negative values
+  formatted <- ifelse(value >= 0,
+                      sprintf("  %.4f", value),  # Two spaces for positive
+                      sprintf("- %.4f", abs(value)))  # Minus sign with space
+  
+  paste0(formatted, stars)
+}
+
+# Format p-FDR values
+format_pfdr <- function(p_value) {
+  case_when(
+    is.na(p_value) ~ "",
+    p_value < .001 ~ "<.001",
+    p_value < .01 ~ sprintf("  .%03d", round(p_value * 1000)),
+    TRUE ~ sprintf("  .%03d", round(p_value * 1000))
+  )
+}
+
+# =============================================================================
+# CREATE T1 TABLE (ages 9-10)
+# =============================================================================
+
+cat("=== CREATING T1 COMPREHENSIVE TABLE ===\n")
+
+# Filter T1 results only
+categorical_t1 <- categorical_results %>%
+  filter(timepoint == "T1")
+
+individual_t1 <- individual_results %>%
+  filter(timepoint == "T1")  # All results (not just significant)
+
+# Process categorical adversities
+categorical_t1_formatted <- categorical_t1 %>%
+  mutate(
+    Type = "Categorical adversities",
+    Adversity = case_when(
+      adversity == "adv_multiple" ~ "Multi-type adversity",
+      adversity == "adv_single" ~ "Single-type adversity",
+      TRUE ~ adversity
+    ),
+    Mediator = case_when(
+      mediator == "school_connectedness_t1" ~ "School Connectedness",
+      mediator == "school_environment_t1" ~ "School Environment",
+      TRUE ~ mediator
+    ),
+    Outcome = case_when(
+      outcome == "global_positive_expectancy" ~ "Positive",
+      outcome == "global_negative_expectancy" ~ "Negative",
+      TRUE ~ outcome
+    ),
+    `Indirect Effect` = format_coef(indirect_b, indirect_p),
+    `c' (Direct)` = format_coef(cprime_b, cprime_p),
+    `Total Effect` = sprintf("%.3f", if("total_b" %in% colnames(.)) total_b else (cprime_b + indirect_b)),
+    `p-FDR` = format_pfdr(indirect_p_fdr)
+  ) %>%
+  select(Type, Adversity, Mediator, Outcome, `Indirect Effect`, `c' (Direct)`, `Total Effect`, `p-FDR`)
+
+# Process individual adversities (only significant pathways)
+individual_t1_formatted <- individual_t1 %>%
+  mutate(
+    Type = "Specific adversities",
+    Adversity = case_when(
+      adversity == "CM_physical_abuse" ~ "Physical Abuse",
+      adversity == "CM_sexual_abuse" ~ "Sexual Abuse",
+      adversity == "CM_emotional_abuse" ~ "Emotional Abuse",
+      adversity == "CM_physical_neglect" ~ "Physical Neglect",
+      adversity == "CM_emotional_neglect" ~ "Emotional Neglect",
+      adversity == "CM_divorce" ~ "Parental Divorce",
+      adversity == "CM_domestic_violence" ~ "Domestic Violence",
+      adversity == "CM_parental_mental_illness" ~ "Parental Mental Illness",
+      adversity == "CM_parental_incarceration" ~ "Parental Incarceration",
+      adversity == "CM_parental_substance_use" ~ "Parental Substance Use",
+      adversity == "CM_community_violence" ~ "Community Violence",
+      adversity == "CM_safety_concerns" ~ "Safety Concerns",
+      adversity == "CM_resource_scarcity" ~ "Resource Scarcity",
+      TRUE ~ adversity
+    ),
+    Mediator = case_when(
+      mediator == "school_connectedness_t1" ~ "School Connectedness",
+      mediator == "school_environment_t1" ~ "School Environment",
+      TRUE ~ mediator
+    ),
+    Outcome = case_when(
+      outcome == "global_positive_expectancy" ~ "Positive",
+      outcome == "global_negative_expectancy" ~ "Negative",
+      TRUE ~ outcome
+    ),
+    # Calculate total effect if it doesn't exist (c' + ab)
+    total_effect_calc = if("total_b" %in% colnames(.)) total_b else (cprime_b + indirect_b),
+    `Indirect Effect` = format_coef(indirect_b, indirect_p),
+    `c' (Direct)` = format_coef(cprime_b, cprime_p),
+    `Total Effect` = sprintf("%.3f", total_effect_calc),
+    `p-FDR` = format_pfdr(indirect_p_fdr)
+  ) %>%
+  # Sort by Adversity, then Mediator, then Outcome
+  arrange(Adversity, Mediator, Outcome) %>%
+  select(Type, Adversity, Mediator, Outcome, `Indirect Effect`, `c' (Direct)`, `Total Effect`, `p-FDR`)
+
+# Combine categorical and individual
+t1_combined <- bind_rows(categorical_t1_formatted, individual_t1_formatted)
+
+# Save T1 table
+write_csv(t1_combined, "Table3_T1_Mediation_Complete.csv")
+
+cat("\n✓ T1 table saved: Table3_T1_Mediation_Complete.csv\n\n")
+
+# Print T1 table
+cat("\nTable 3. T1 (ages 9-10)\n\n")
+print(t1_combined, n = Inf)
+
+# =============================================================================
+# CREATE T3 TABLE (ages 11-12)
+# =============================================================================
+
+cat("\n\n=== CREATING T3 COMPREHENSIVE TABLE ===\n")
+
+# Filter T3 results only
+categorical_t3 <- categorical_results %>%
+  filter(timepoint == "T3")
+
+individual_t3 <- individual_results %>%
+  filter(timepoint == "T3")  # All results (not just significant)
+
+# Process categorical adversities
+categorical_t3_formatted <- categorical_t3 %>%
+  mutate(
+    Type = "Categorical adversities",
+    Adversity = case_when(
+      adversity == "adv_multiple" ~ "Multi-type adversity",
+      adversity == "adv_single" ~ "Single-type adversity",
+      TRUE ~ adversity
+    ),
+    Mediator = case_when(
+      mediator == "school_connectedness_t3" ~ "School Connectedness",
+      mediator == "school_environment_t3" ~ "School Environment",
+      TRUE ~ mediator
+    ),
+    Outcome = case_when(
+      outcome == "global_positive_expectancy" ~ "Positive",
+      outcome == "global_negative_expectancy" ~ "Negative",
+      TRUE ~ outcome
+    ),
+    `Indirect Effect` = format_coef(indirect_b, indirect_p),
+    `c' (Direct)` = format_coef(cprime_b, cprime_p),
+    total_effect_calc = if("total_b" %in% colnames(.)) total_b else (cprime_b + indirect_b),
+    `Total Effect` = sprintf("%.3f", total_effect_calc),
+    `p-FDR` = format_pfdr(indirect_p_fdr)
+  ) %>%
+  select(Type, Adversity, Mediator, Outcome, `Indirect Effect`, `c' (Direct)`, `Total Effect`, `p-FDR`)
+
+# Process individual adversities (only significant pathways)
+individual_t3_formatted <- individual_t3 %>%
+  mutate(
+    Type = "Specific adversities",
+    Adversity = case_when(
+      adversity == "CM_physical_abuse" ~ "Physical Abuse",
+      adversity == "CM_sexual_abuse" ~ "Sexual Abuse",
+      adversity == "CM_emotional_abuse" ~ "Emotional Abuse",
+      adversity == "CM_physical_neglect" ~ "Physical Neglect",
+      adversity == "CM_emotional_neglect" ~ "Emotional Neglect",
+      adversity == "CM_divorce" ~ "Parental Divorce",
+      adversity == "CM_domestic_violence" ~ "Domestic Violence",
+      adversity == "CM_parental_mental_illness" ~ "Parental Mental Illness",
+      adversity == "CM_parental_incarceration" ~ "Parental Incarceration",
+      adversity == "CM_parental_substance_use" ~ "Parental Substance Use",
+      adversity == "CM_community_violence" ~ "Community Violence",
+      adversity == "CM_safety_concerns" ~ "Safety Concerns",
+      adversity == "CM_resource_scarcity" ~ "Resource Scarcity",
+      TRUE ~ adversity
+    ),
+    Mediator = case_when(
+      mediator == "school_connectedness_t3" ~ "School Connectedness",
+      mediator == "school_environment_t3" ~ "School Environment",
+      TRUE ~ mediator
+    ),
+    Outcome = case_when(
+      outcome == "global_positive_expectancy" ~ "Positive",
+      outcome == "global_negative_expectancy" ~ "Negative",
+      TRUE ~ outcome
+    ),
+    `Indirect Effect` = format_coef(indirect_b, indirect_p),
+    `c' (Direct)` = format_coef(cprime_b, cprime_p),
+    total_effect_calc = if("total_b" %in% colnames(.)) total_b else (cprime_b + indirect_b),
+    `Total Effect` = sprintf("%.3f", total_effect_calc),
+    `p-FDR` = format_pfdr(indirect_p_fdr)
+  ) %>%
+  # Sort by Adversity, then Mediator, then Outcome
+  arrange(Adversity, Mediator, Outcome) %>%
+  select(Type, Adversity, Mediator, Outcome, `Indirect Effect`, `c' (Direct)`, `Total Effect`, `p-FDR`)
+
+# Combine categorical and individual
+t3_combined <- bind_rows(categorical_t3_formatted, individual_t3_formatted)
+
+# Save T3 table
+write_csv(t3_combined, "Table4_T3_Mediation_Complete.csv")
+
+cat("\n✓ T3 table saved: Table4_T3_Mediation_Complete.csv\n\n")
+
+# Print T3 table
+cat("\nTable 4. T3 (ages 11-12)\n\n")
+print(t3_combined, n = Inf)
+
+# =============================================================================
+# SUMMARY
+# =============================================================================
+
+cat("\n\n=== FILES CREATED ===\n")
+cat("  - Table3_T1_Mediation_Complete.csv\n")
+cat("  - Table4_T3_Mediation_Complete.csv\n\n")
+
+cat("=== TABLE NOTES ===\n")
+cat("N = 9,578 alcohol-naive adolescents\n")
+cat("Tables display mediation pathways organised by timepoint\n")
+cat("Multi-type adversity indicates exposure to 2 or more adversity types, compared to no adversity\n")
+cat("Single-type indicates exposure to only one adversity type, compared to no adversity exposure\n")
+cat("Specific adversity types (presence vs. absence) were modelled simultaneously\n")
+cat("Each effect represents the association of that adversity type adjusting for all other adversity types\n")
+cat("Indirect Effect = ab path coefficient representing the mediated effect\n")
+cat("c' (Direct) = direct effect of adversity on expectancies after accounting for mediation\n")
+cat("Total Effect = total association between adversity and expectancies (c path)\n")
+cat("All models controlled for sex, age at T4, and household income\n")
+cat("Asterisks indicate uncorrected significance: * p < .05, ** p < .01, *** p < .001\n")
+cat("p-FDR column shows FDR-corrected p-values for the indirect effects\n")
+cat("All pathways are shown (both significant and non-significant after FDR correction)\n")
+```
+
+```{r exploratory analysis}
+# =============================================================================
+# SENSITIVITY ANALYSIS: DEVELOPMENTAL CHANGES IN ITEM CONTRIBUTIONS
+# =============================================================================
+# Question: Which items show stronger/weaker contributions at T1 vs T3?
+# Method: Drop one item at a time and compare % reduction across timepoints
+
+library(tidyverse)
+library(lavaan)
+
+cat("=== ITEM SENSITIVITY ANALYSIS: DEVELOPMENTAL PATTERNS ===\n")
+cat("Testing how item contributions change from T1 to T3\n")
+cat("Method: Drop-one-item sensitivity analysis\n\n")
+
+# =============================================================================
+# STEP 1: ADD INDIVIDUAL ITEMS TO MEDIATION SAMPLE
+# =============================================================================
+
+cat("Step 1: Merging individual school items into mediation sample...\n")
+
+# Get T1 items
+school_items_t1 <- school_processed_standard %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id, 
+         school_8_y, school_10_y, school_12_y, school_9_y,
+         school_15_y_rev, school_17_y_rev,
+         school_2_y, school_3_y, school_4_y, 
+         school_5_y, school_6_y, school_7_y)
+
+# Get T3 items
+school_items_t3 <- school_processed_standard %>%
+  filter(eventname == "2_year_follow_up_y_arm_1") %>%
+  select(src_subject_id,
+         school_8_y, school_10_y, school_12_y, school_9_y,
+         school_15_y_rev, school_17_y_rev,
+         school_2_y, school_3_y, school_4_y,
+         school_5_y, school_6_y, school_7_y) %>%
+  rename_with(~paste0(., "_t3"), -src_subject_id)
+
+# Merge with existing mediation sample
+mediation_sample_with_items <- mediation_sample %>%
+  left_join(school_items_t1, by = "src_subject_id") %>%
+  left_join(school_items_t3, by = "src_subject_id")
+
+cat("✓ Items merged. Sample size:", nrow(mediation_sample_with_items), "\n\n")
+
+# =============================================================================
+# STEP 2: DEFINE ITEM SETS AND LABELS
+# =============================================================================
+
+# School Connectedness items
+conn_items_t1 <- c("school_8_y", "school_10_y", "school_12_y", 
+                   "school_9_y", "school_15_y_rev", "school_17_y_rev")
+conn_items_t3 <- paste0(conn_items_t1, "_t3")
+
+conn_labels <- c(
+  "I like school because I do well in class",
+  "Lots of chances to participate in activities",
+  "In general, I like school a lot",
+  "I feel I'm just as smart as other kids",
+  "School bores me (reversed)",
+  "Getting good grades is important (reversed)"
+)
+
+# School Environment items
+env_items_t1 <- c("school_2_y", "school_3_y", "school_4_y",
+                  "school_5_y", "school_6_y", "school_7_y")
+env_items_t3 <- paste0(env_items_t1, "_t3")
+
+env_labels <- c(
+  "Students help decide things",
+  "I get along with my teachers",
+  "My teacher notices when I do good job",
+  "Lots of activity opportunities",
+  "I feel safe at school",
+  "School lets parents know when I do well"
+)
+
+# =============================================================================
+# STEP 3: FUNCTION TO TEST MEDIATION WITH REDUCED COMPOSITE
+# =============================================================================
+
+test_reduced_composite_mediation <- function(data, adversity, items_to_include, 
+                                            composite_name, outcome, controls) {
+  
+  # Create reduced composite (mean of remaining items)
+  data <- data %>%
+    mutate(
+      reduced_composite = rowMeans(select(., all_of(items_to_include)), na.rm = TRUE)
+    )
+  
+  # Build mediation model with reduced composite
+  model <- paste0("
+    reduced_composite ~ a * ", adversity, "
+    ", outcome, " ~ b * reduced_composite + cprime * ", adversity, "
+    ", outcome, " ~ ", paste(controls, collapse = " + "), "
+    indirect := a * b
+  ")
+  
+  # Fit with clustering
+  fit <- tryCatch({
+    sem(model, data = data, cluster = c("family_id", "site_id"),
+        estimator = "MLR", se = "robust", missing = "ML")
+  }, error = function(e) NULL)
+  
+  if(is.null(fit)) return(NULL)
+  
+  # Extract indirect effect
+  params <- parameterEstimates(fit)
+  ind <- params %>% filter(label == "indirect")
+  
+  return(data.frame(
+    indirect_b = ind$est,
+    indirect_se = ind$se,
+    indirect_p = ind$pvalue
+  ))
+}
+
+# =============================================================================
+# STEP 4: LOAD SIGNIFICANT PATHWAYS
+# =============================================================================
+
+cat("Step 2: Loading significant mediation pathways...\n")
+
+sig_pathways <- read_csv("school_mediation_significant_individual_detailed.csv")
+
+cat("Found", nrow(sig_pathways), "significant pathways to analyze\n\n")
+
+# =============================================================================
+# STEP 5: RUN SENSITIVITY ANALYSIS FOR EACH PATHWAY
+# =============================================================================
+
+cat("Step 3: Running drop-one-item sensitivity analysis...\n\n")
+
+all_sensitivity_results <- list()
+
+for(i in 1:nrow(sig_pathways)) {
+  
+  pathway <- sig_pathways[i,]
+  
+  # Determine which items are in this composite
+  if(pathway$mediator == "school_connectedness_t1") {
+    all_items <- conn_items_t1
+    labels <- conn_labels
+    timepoint <- "T1"
+    construct <- "Connectedness"
+  } else if(pathway$mediator == "school_connectedness_t3") {
+    all_items <- conn_items_t3
+    labels <- conn_labels
+    timepoint <- "T3"
+    construct <- "Connectedness"
+  } else if(pathway$mediator == "school_environment_t1") {
+    all_items <- env_items_t1
+    labels <- env_labels
+    timepoint <- "T1"
+    construct <- "Environment"
+  } else if(pathway$mediator == "school_environment_t3") {
+    all_items <- env_items_t3
+    labels <- env_labels
+    timepoint <- "T3"
+    construct <- "Environment"
+  } else {
+    next
+  }
+  
+  # Storage for this pathway's sensitivity results
+  sensitivity_results <- data.frame(
+    pathway_id = integer(),
+    item_dropped = character(),
+    item_label = character(),
+    indirect_full = numeric(),
+    indirect_reduced = numeric(),
+    absolute_drop = numeric(),
+    percent_drop = numeric()
+  )
+  
+  # Test dropping each item
+  for(j in seq_along(all_items)) {
+    
+    # Create reduced composite (all items EXCEPT this one)
+    items_to_include <- all_items[-j]
+    
+    # Test mediation with reduced composite
+    result <- test_reduced_composite_mediation(
+      mediation_sample_with_items,
+      pathway$adversity,
+      items_to_include,
+      pathway$mediator,
+      pathway$outcome,
+      c("age_t4_years", "sex_female")
+    )
+    
+    if(!is.null(result)) {
+      # Calculate change
+      absolute_drop <- pathway$indirect_b - result$indirect_b
+      percent_drop <- (absolute_drop / pathway$indirect_b) * 100
+      
+      sensitivity_results <- bind_rows(
+        sensitivity_results,
+        data.frame(
+          pathway_id = i,
+          adversity = pathway$adversity,
+          mediator = pathway$mediator,
+          outcome = pathway$outcome,
+          construct = construct,
+          timepoint = timepoint,
+          item_dropped = all_items[j],
+          item_label = labels[j],
+          indirect_full = pathway$indirect_b,
+          indirect_reduced = result$indirect_b,
+          absolute_drop = absolute_drop,
+          percent_drop = percent_drop
+        )
+      )
+    }
+  }
+  
+  all_sensitivity_results[[i]] <- sensitivity_results
+}
+
+# =============================================================================
+# STEP 6: CREATE DATA FILES FOR YOUR EXCEL FIGURE
+# =============================================================================
+
+cat("\n=== CREATING DATA FILES FOR EXCEL ===\n\n")
+
+# Combine all results
+sensitivity_all <- bind_rows(all_sensitivity_results)
+
+# File 1: Detailed results (all pathways, all items)
+write_csv(sensitivity_all, "item_level_mediation_detailed_results.csv")
+cat("✓ Saved: item_level_mediation_detailed_results.csv\n")
+
+# File 2: Average by item and timepoint (THIS IS WHAT YOU NEED FOR YOUR FIGURE)
+item_by_timepoint <- sensitivity_all %>%
+  group_by(item_label, construct, timepoint) %>%
+  summarise(
+    n_pathways = n(),
+    mean_percent_drop = mean(abs(percent_drop)),
+    sd_percent_drop = sd(abs(percent_drop)),
+    mean_absolute_drop = mean(abs(absolute_drop)),
+    .groups = "drop"
+  ) %>%
+  arrange(construct, item_label, timepoint)
+
+write_csv(item_by_timepoint, "item_by_timepoint_for_figure.csv")
+cat("✓ Saved: item_by_timepoint_for_figure.csv (USE THIS FOR YOUR EXCEL FIGURE)\n")
+
+# File 3: T1 vs T3 comparison
+developmental_comparison <- item_by_timepoint %>%
+  pivot_wider(
+    id_cols = c(item_label, construct),
+    names_from = timepoint,
+    values_from = c(mean_percent_drop, sd_percent_drop, n_pathways),
+    values_fill = 0
+  ) %>%
+  mutate(
+    change_in_contribution = mean_percent_drop_T3 - mean_percent_drop_T1,
+    pattern = case_when(
+      change_in_contribution > 5 ~ "Stronger at T3",
+      change_in_contribution < -5 ~ "Weaker at T3",
+      TRUE ~ "Similar"
+    )
+  ) %>%
+  arrange(construct, item_label)
+
+write_csv(developmental_comparison, "item_developmental_changes.csv")
+cat("✓ Saved: item_developmental_changes.csv\n\n")
+
+# =============================================================================
+# STEP 7: SUMMARY FOR WRITE-UP
+# =============================================================================
+
+cat("=== SUMMARY FOR MANUSCRIPT ===\n\n")
+
+cat("SCHOOL CONNECTEDNESS items:\n")
+conn_summary <- developmental_comparison %>% 
+  filter(construct == "Connectedness") %>%
+  select(item_label, mean_percent_drop_T1, mean_percent_drop_T3, change_in_contribution, pattern)
+print(conn_summary)
+
+cat("\n\nSCHOOL ENVIRONMENT items:\n")
+env_summary <- developmental_comparison %>% 
+  filter(construct == "Environment") %>%
+  select(item_label, mean_percent_drop_T1, mean_percent_drop_T3, change_in_contribution, pattern)
+print(env_summary)
+
+cat("\n=== ANALYSIS COMPLETE ===\n\n")
+cat("Files created:\n")
+cat("1. item_level_mediation_detailed_results.csv - All pathway-level results\n")
+cat("2. item_by_timepoint_for_figure.csv - Averaged data for Figure 2 (Excel)\n")
+cat("3. item_developmental_changes.csv - T1 vs T3 comparison\n")
+```

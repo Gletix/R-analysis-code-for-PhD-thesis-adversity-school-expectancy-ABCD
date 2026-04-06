@@ -1,0 +1,378 @@
+---
+title: "ELAandALC_schoolconnectedness"
+author: "Dhatsayini Rattambige"
+date: "2026-04-01"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+Running this code will create timepoint-specific scores for TWO separate constructs:
+- School Connectedness: Student's emotional/academic engagement with school
+- School Environment: School climate, safety, and structural factors
+
+School Connectedness (6 items):
+- Academic engagement: "I like school because I do well in class", "I feel I'm just as smart as other kids"
+- General engagement: "In general, I like school a lot", "lots of chances to participate"
+- Disengagement (reversed): "school bores me", "grades not important"
+
+School Environment (5 items):
+- School climate: "students help decide activities/rules", "I get along with teachers"
+- Support systems: "teacher notices good work", "school tells parents when I do well"
+- Safety and opportunities: "I feel safe at school", "lots of extracurricular activities"
+
+
+
+## Overview
+
+This script creates school connectedness and school environment subscale scores
+at T1 (baseline) and T3 (2-year follow-up) from ABCD Study items.
+
+**School connectedness** captures students emotional and academic engagement with school.
+**School environment** captures school climate, safety, and structural support.
+
+Scores are produced for two timepoints to allow timing analyses in Script 02.
+
+**Before running:** Set `abcd_path` to the location of your ABCD
+culture-environment data files.
+
+## Script order
+
+1. `01_school_connectedness.Rmd` <- YOU ARE HERE
+2. `02_school_analysis.Rmd`
+
+---
+
+```{r load data}
+library(tidyverse)
+library(readr)
+library(dplyr)
+
+# Set your ABCD data path
+abcd_path <- "PATH/TO/ABCD/CORE/culture-environment"
+
+# Load school data
+school_data <- read_csv(file.path(abcd_path, "ce_y_srpf.csv"))
+
+```
+
+```{r define-variables}
+cat("=== Variable Definitions (Standard Approach) ===\n")
+
+# SCHOOL CONNECTEDNESS (6 items total)
+# Positive items (4 items)
+school_connectedness_positive <- c(
+  "school_8_y",   # "I like school because I do well in class"
+  "school_10_y",  # "There are lots of chances to be part of class discussions or activities"  
+  "school_12_y",  # "In general, I like school a lot"
+  "school_9_y"    # "I feel I'm just as smart as other kids my age"
+)
+
+# Negative items (2 items - will be reverse-coded)
+school_connectedness_negative <- c(
+  "school_15_y",  # "Usually, school bores me"
+  "school_17_y"   # "Getting good grades is not so important to me"
+)
+
+# All connectedness items (for simple mean approach)
+school_connectedness_all <- c(school_connectedness_positive, school_connectedness_negative)
+
+# SCHOOL ENVIRONMENT (5 items)
+school_environment_items <- c(
+  "school_2_y",   # "In my school, students have lots of chances to help decide things"
+  "school_3_y",   # "I get along with my teachers"
+  "school_4_y",   # "My teacher(s) notices when I am doing a good job"
+  "school_5_y",   # "There are lots of chances for students to get involved in activities"
+  "school_6_y",   # "I feel safe at my school"
+  "school_7_y"    # "The school lets my parents know when I have done something well"
+)
+
+cat("School Connectedness items:", length(school_connectedness_all), "\n")
+cat("School Environment items:", length(school_environment_items), "\n")
+
+```
+
+```{r extract-and-reverse-code}
+cat("=== Standard Data Processing ===\n")
+
+# Extract data for T1 and T3 only
+school_analysis_data <- school_data %>%
+  filter(eventname %in% c("baseline_year_1_arm_1", 
+                          "2_year_follow_up_y_arm_1")) %>%
+  select(src_subject_id, eventname, 
+         all_of(school_connectedness_all),
+         all_of(school_environment_items))
+
+cat("Extracted data for", length(unique(school_analysis_data$src_subject_id)), "unique participants\n")
+
+# STEP 1: REVERSE-CODE NEGATIVE ITEMS (STANDARD PRACTICE)
+# Assuming 1-4 scale (1=NO!, 2=no, 3=yes, 4=YES!)
+school_analysis_data <- school_analysis_data %>%
+  mutate(
+    # Reverse-code negative school connectedness items
+    school_15_y_rev = 5 - school_15_y,  # "Usually, school bores me" (reversed)
+    school_17_y_rev = 5 - school_17_y   # "Getting good grades is not so important" (reversed)
+  )
+
+cat("✓ Reverse-coded negative items\n")
+
+```
+
+```{r create-standard-composites}
+cat("=== Creating Standard Composite Scores ===\n")
+
+# APPROACH 1: SIMPLE MEAN (MOST STANDARD)
+# Following Rakesh et al. (2022) approach for school environment
+school_processed_standard <- school_analysis_data %>%
+  mutate(
+    # SCHOOL CONNECTEDNESS: Simple mean of all 6 items (4 positive + 2 reversed)
+    school_connectedness_raw = rowMeans(cbind(
+      school_8_y, school_10_y, school_12_y, school_9_y,    # Positive items
+      school_15_y_rev, school_17_y_rev                     # Reversed negative items
+    ), na.rm = TRUE),
+    
+    # SCHOOL ENVIRONMENT: Simple sum approach (following Rakesh et al. 2022)
+    # "Scores of each item were summed to obtain the final score"
+    school_environment_raw = (school_2_y + school_3_y + school_4_y + 
+                             school_5_y + school_6_y + school_7_y)
+  ) %>%
+  # STEP 2: Standardize final composites within timepoint (if needed)
+  group_by(eventname) %>%
+  mutate(
+    school_connectedness = scale(school_connectedness_raw)[, 1],
+    school_environment = scale(school_environment_raw)[, 1]
+  ) %>%
+  ungroup()
+
+cat("✓ Created standard composite scores following established methods\n")
+cat("✓ School Environment: Simple sum approach (Rakesh et al. 2022)\n")
+cat("✓ School Connectedness: Mean of positive + reversed negative items\n")
+
+```
+
+```{r reliability-analysis}
+cat("=== Reliability Analysis ===\n")
+
+# Calculate Cronbach's alpha for each construct at each timepoint
+library(psych)
+
+# School Connectedness reliability
+for(timepoint in c("baseline_year_1_arm_1", "2_year_follow_up_y_arm_1")) {
+  
+  timepoint_data <- school_processed_standard %>%
+    filter(eventname == timepoint)
+  
+  # Connectedness items (including reversed)
+  conn_items <- timepoint_data %>%
+    select(school_8_y, school_10_y, school_12_y, school_9_y,
+           school_15_y_rev, school_17_y_rev)
+  
+  # Environment items  
+  env_items <- timepoint_data %>%
+    select(school_2_y, school_3_y, school_4_y, 
+           school_5_y, school_6_y, school_7_y)
+  
+  # Calculate reliability
+  conn_alpha <- alpha(conn_items, check.keys = FALSE)
+  env_alpha <- alpha(env_items, check.keys = FALSE)
+  
+  cat(sprintf("\n%s:\n", 
+             ifelse(timepoint == "baseline_year_1_arm_1", "Baseline (T1)", "2-Year Follow-up (T3)")))
+  cat(sprintf("  School Connectedness α = %.3f\n", conn_alpha$total$raw_alpha))
+  cat(sprintf("  School Environment α = %.3f\n", env_alpha$total$raw_alpha))
+}
+
+```
+
+```{r factor-analysis-validation}
+cat("=== Factor Analysis Validation (Optional) ===\n")
+
+# Test if your two-factor structure holds
+library(lavaan)
+
+# Define two-factor model
+two_factor_model <- '
+  # School Connectedness factor
+  connectedness =~ school_8_y + school_10_y + school_12_y + school_9_y + 
+                   school_15_y_rev + school_17_y_rev
+  
+  # School Environment factor  
+  environment =~ school_2_y + school_3_y + school_4_y + 
+                 school_5_y + school_6_y + school_7_y
+'
+
+# Test at baseline
+baseline_data <- school_processed_standard %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(school_8_y, school_10_y, school_12_y, school_9_y,
+         school_15_y_rev, school_17_y_rev,
+         school_2_y, school_3_y, school_4_y, 
+         school_5_y, school_6_y, school_7_y) %>%
+  filter(complete.cases(.))
+
+if(nrow(baseline_data) > 200) {  # Need sufficient sample size
+  
+  cfa_fit <- cfa(two_factor_model, data = baseline_data, estimator = "MLR")
+  
+  fit_indices <- fitMeasures(cfa_fit, c("cfi", "tli", "rmsea", "srmr"))
+  
+  cat("Two-Factor Model Fit (Baseline):\n")
+  cat(sprintf("  CFI = %.3f (good if > .95)\n", fit_indices["cfi"]))
+  cat(sprintf("  TLI = %.3f (good if > .95)\n", fit_indices["tli"]))
+  cat(sprintf("  RMSEA = %.3f (good if < .08)\n", fit_indices["rmsea"]))
+  cat(sprintf("  SRMR = %.3f (good if < .08)\n", fit_indices["srmr"]))
+  
+  # Get factor scores (alternative to simple means)
+  factor_scores <- lavPredict(cfa_fit)
+  
+  cat("\n✓ Factor analysis completed - use factor scores if fit is good\n")
+  
+} else {
+  cat("Insufficient complete cases for factor analysis\n")
+}
+
+```
+
+```{r create-final-variables}
+cat("=== Creating Final Timepoint-Specific Variables ===\n")
+
+# Extract T1 (baseline) scores
+school_t1_standard <- school_processed_standard %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id, school_connectedness, school_environment,
+         school_connectedness_raw, school_environment_raw) %>%
+  rename(school_connectedness_t1 = school_connectedness,
+         school_environment_t1 = school_environment,
+         school_connectedness_t1_raw = school_connectedness_raw,
+         school_environment_t1_raw = school_environment_raw)
+
+# Extract T3 (2-year follow-up) scores  
+school_t3_standard <- school_processed_standard %>%
+  filter(eventname == "2_year_follow_up_y_arm_1") %>%
+  select(src_subject_id, school_connectedness, school_environment,
+         school_connectedness_raw, school_environment_raw) %>%
+  rename(school_connectedness_t3 = school_connectedness,
+         school_environment_t3 = school_environment,
+         school_connectedness_t3_raw = school_connectedness_raw,
+         school_environment_t3_raw = school_environment_raw)
+
+# Save standardized versions (for analysis)
+write_csv(school_t1_standard, "school_constructs_t1_standard.csv")
+write_csv(school_t3_standard, "school_constructs_t3_standard.csv")
+
+# Save individual construct files
+write_csv(school_t1_standard %>% select(src_subject_id, school_connectedness_t1), 
+          "school_connectedness_t1_standard.csv")
+write_csv(school_t3_standard %>% select(src_subject_id, school_connectedness_t3), 
+          "school_connectedness_t3_standard.csv")
+write_csv(school_t1_standard %>% select(src_subject_id, school_environment_t1), 
+          "school_environment_t1_standard.csv")
+write_csv(school_t3_standard %>% select(src_subject_id, school_environment_t3), 
+          "school_environment_t3_standard.csv")
+
+cat("✓ SCHOOL CONNECTEDNESS T1:", nrow(school_t1_standard), "participants\n")
+cat("✓ SCHOOL CONNECTEDNESS T3:", nrow(school_t3_standard), "participants\n")
+cat("✓ SCHOOL ENVIRONMENT T1:", nrow(school_t1_standard), "participants\n")
+cat("✓ SCHOOL ENVIRONMENT T3:", nrow(school_t3_standard), "participants\n")
+
+```
+
+```{r compare-approaches}
+cat("=== Comparing Original vs Standard Approach ===\n")
+
+# Load your original results for comparison
+if(file.exists("school_constructs_t1.csv")) {
+  
+  school_t1_original <- read_csv("school_constructs_t1.csv")
+  
+  # Merge for comparison
+  comparison_data <- school_t1_standard %>%
+    select(src_subject_id, school_connectedness_t1, school_environment_t1) %>%
+    rename(connectedness_standard = school_connectedness_t1,
+           environment_standard = school_environment_t1) %>%
+    left_join(
+      school_t1_original %>%
+        select(src_subject_id, school_connectedness_t1, school_environment_t1) %>%
+        rename(connectedness_original = school_connectedness_t1,
+               environment_original = school_environment_t1),
+      by = "src_subject_id"
+    )
+  
+  # Calculate correlations between approaches
+  if(nrow(comparison_data) > 0) {
+    conn_cor <- cor(comparison_data$connectedness_standard, 
+                   comparison_data$connectedness_original, use = "complete.obs")
+    env_cor <- cor(comparison_data$environment_standard, 
+                  comparison_data$environment_original, use = "complete.obs")
+    
+    cat(sprintf("Correlation between approaches:\n"))
+    cat(sprintf("  School Connectedness: r = %.3f\n", conn_cor))
+    cat(sprintf("  School Environment: r = %.3f\n", env_cor))
+    
+    if(conn_cor > 0.95 & env_cor > 0.95) {
+      cat("✓ Approaches are highly similar - standard approach recommended\n")
+    } else {
+      cat("! Approaches differ substantially - consider reporting both\n")
+    }
+  }
+}
+
+```
+
+```{r descriptive-statistics-standard}
+cat("=== Descriptive Statistics (Standard Approach) ===\n")
+
+# Calculate descriptives for both constructs
+descriptives_standard <- school_processed_standard %>%
+  group_by(eventname) %>%
+  summarise(
+    # School Connectedness (raw scores for interpretability)
+    conn_n = sum(!is.na(school_connectedness_raw)),
+    conn_mean = mean(school_connectedness_raw, na.rm = TRUE),
+    conn_sd = sd(school_connectedness_raw, na.rm = TRUE),
+    conn_min = min(school_connectedness_raw, na.rm = TRUE),
+    conn_max = max(school_connectedness_raw, na.rm = TRUE),
+    
+    # School Environment (raw scores)
+    env_n = sum(!is.na(school_environment_raw)),
+    env_mean = mean(school_environment_raw, na.rm = TRUE),
+    env_sd = sd(school_environment_raw, na.rm = TRUE),
+    env_min = min(school_environment_raw, na.rm = TRUE),
+    env_max = max(school_environment_raw, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    timepoint = case_when(
+      eventname == "baseline_year_1_arm_1" ~ "Baseline (T1)",
+      eventname == "2_year_follow_up_y_arm_1" ~ "2-Year Follow-up (T3)",
+      TRUE ~ eventname
+    )
+  ) %>%
+  select(-eventname)
+
+print("DESCRIPTIVE STATISTICS (Standard Approach):")
+print(descriptives_standard)
+
+# Check correlation between constructs
+correlation_standard <- school_processed_standard %>%
+  select(school_connectedness, school_environment) %>%
+  filter(complete.cases(.))
+
+if(nrow(correlation_standard) > 0) {
+  construct_correlation_standard <- cor(correlation_standard$school_connectedness, 
+                                       correlation_standard$school_environment, 
+                                       use = "complete.obs")
+  cat("\nCorrelation between School Connectedness and School Environment (Standard):", 
+      round(construct_correlation_standard, 3), "\n")
+}
+
+cat("\n✓ Standard approach implementation complete!\n")
+cat("✓ Use these standardized variables for your mediation/moderation analyses\n")
+cat("✓ Report reliability coefficients (Cronbach's α) in your methods section\n")
+
+```
+

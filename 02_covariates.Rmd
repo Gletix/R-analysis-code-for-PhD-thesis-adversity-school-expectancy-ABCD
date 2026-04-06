@@ -1,0 +1,265 @@
+---
+title: "02 - Control Variables"
+author: "Dhatsayini Rattambige"
+date: "2026-04-01"
+output:
+  html_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Overview
+
+This script extracts and processes all control variables used in the main analyses:
+
+- Age at T4 (when alcohol expectancies were measured)
+- Sex and race/ethnicity (baseline demographics)
+- Data collection site and family ID (random effects)
+- Prenatal substance exposure
+- T2 alcohol expectancies (used as baseline control in T4 models)
+- Household income (SES control)
+
+**Prerequisite:** Run `01_bs_setup.Rmd` first.
+
+## Script order
+
+1. `01_bs_setup.Rmd`
+2. `02_covariates.Rmd` <- YOU ARE HERE
+3. `03_smri.Rmd`
+4. `04_expectancies.Rmd`
+5. `05_analysis.Rmd`
+6. `06_med_mod.Rmd`
+
+---
+
+```{r load-packages}
+library(tidyverse)
+library(readr)
+library(dplyr)
+```
+
+```{r load-data}
+# -----------------------------------------------------------------------------
+# DATA LOADING
+#
+# Set core_path to the location of your ABCD Core data folder.
+# This folder should contain subfolders: abcd-general/, physical-health/,
+# and substance-use/
+#
+# ABCD data access: https://nda.nih.gov/abcd
+# -----------------------------------------------------------------------------
+
+core_path <- "PATH/TO/ABCD/CORE"   # <-- update this before running
+
+cat("=== Loading Control Variable Source Files ===\n")
+
+# Baseline demographics (age, sex, race/ethnicity)
+demo_data <- read_csv(file.path(core_path, "abcd-general/abcd_p_demo.csv"))
+cat("Loaded demographics:", nrow(demo_data), "rows\n")
+
+# Site and family info (also contains age at each timepoint)
+site_data <- read_csv(file.path(core_path, "abcd-general/abcd_y_lt.csv"))
+cat("Loaded site/family data:", nrow(site_data), "rows\n")
+
+# Prenatal substance exposure
+prenatal_data <- read_csv(file.path(core_path, "physical-health/ph_p_dhx.csv"))
+cat("Loaded prenatal data:", nrow(prenatal_data), "rows\n")
+
+cat("All files loaded.\n")
+```
+
+```{r extract-demographics}
+cat("=== Extracting Baseline Demographics ===\n")
+
+# Sex and race/ethnicity from baseline
+baseline_demo <- demo_data %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id, eventname,
+         demo_sex_v2,      # Sex (1 = Male, 2 = Female, 3 = Other)
+         race_ethnicity) %>%
+  rename(
+    gender    = demo_sex_v2,
+    ethnicity = race_ethnicity
+  )
+
+cat("Baseline demographics extracted:", nrow(baseline_demo), "participants\n")
+cat("Sex distribution:\n")
+print(table(baseline_demo$gender, useNA = "always"))
+```
+
+```{r extract-site-and-age}
+cat("=== Extracting Site, Family ID, and T4 Age ===\n")
+
+# Site and family ID from baseline (used as random effects)
+baseline_site <- site_data %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id, eventname,
+         site_id_l,       # Scanner/collection site
+         rel_family_id) %>%
+  rename(
+    site_id   = site_id_l,
+    family_id = rel_family_id
+  )
+
+# Age at T4 (3-year follow-up) — this is when alcohol expectancies were measured
+# Age is in months; converted to years
+t4_age <- site_data %>%
+  filter(eventname == "3_year_follow_up_y_arm_1") %>%
+  select(src_subject_id, interview_age) %>%
+  rename(age_t4_months = interview_age) %>%
+  mutate(age_t4_years = age_t4_months / 12)
+
+cat("T4 age extracted:", nrow(t4_age), "participants\n")
+cat("Age range (years):", round(min(t4_age$age_t4_years, na.rm = TRUE), 1),
+    "to", round(max(t4_age$age_t4_years, na.rm = TRUE), 1), "\n")
+```
+
+```{r extract-prenatal}
+cat("=== Extracting Prenatal Substance Exposure ===\n")
+
+# Any prenatal substance use (composite binary: 1 = any, 0 = none)
+baseline_prenatal <- prenatal_data %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id,
+         devhx_9_tobacco,      # Tobacco
+         devhx_9_alcohol,      # Alcohol
+         devhx_9_marijuana,    # Marijuana
+         devhx_9_coc_crack,    # Cocaine/crack
+         devhx_9_her_morph,    # Heroin/morphine
+         devhx_9_oxycont,      # Oxycontin
+         devhx_9_other_drugs) %>%
+  mutate(
+    prenatal_substance = ifelse(
+      devhx_9_tobacco == 1 | devhx_9_alcohol == 1 | devhx_9_marijuana == 1 |
+      devhx_9_coc_crack == 1 | devhx_9_her_morph == 1 | devhx_9_oxycont == 1 |
+      devhx_9_other_drugs == 1, 1, 0
+    )
+  ) %>%
+  select(src_subject_id, prenatal_substance)
+
+cat("Prenatal exposure prevalence:",
+    sum(baseline_prenatal$prenatal_substance, na.rm = TRUE), "participants (",
+    round(100 * mean(baseline_prenatal$prenatal_substance, na.rm = TRUE), 1), "%)\n")
+```
+
+```{r extract-t2-expectancies}
+cat("=== Extracting T2 Alcohol Expectancy Controls ===\n")
+
+# T2 expectancies are included as a baseline control in T4 models.
+# This accounts for pre-existing alcohol beliefs before brain change occurred.
+# Global subscales use the same item definitions as the T4 outcome measures.
+
+expectancy_data <- read_csv(file.path(core_path, "substance-use/su_y_alc_exp.csv"))
+cat("Loaded expectancy data:", nrow(expectancy_data), "rows\n")
+
+# Global positive expectancy items (4 items, scale 1-5)
+global_positive_items <- c(
+  "aeq_section_q01",  # Tension reduction
+  "aeq_section_q02",  # Social facilitation
+  "aeq_section_q04",  # Cognitive enhancement
+  "aeq_section_q06"   # Empowerment
+)
+
+# Global negative expectancy items (3 items, scale 1-5)
+global_negative_items <- c(
+  "aeq_section_q03",  # Social impairment
+  "aeq_section_q05",  # Cognitive impairment
+  "aeq_section_q07"   # Behavioural problems
+)
+
+# Score T2 (1-year follow-up) global expectancies
+# Minimum 50% of items must be non-missing for a valid subscale score
+t2_expectancy_scored <- expectancy_data %>%
+  filter(eventname == "1_year_follow_up_y_arm_1") %>%
+  mutate(across(all_of(c(global_positive_items, global_negative_items)),
+                ~ as.numeric(.))) %>%
+  rowwise() %>%
+  mutate(
+    global_positive_expectancy_t2 = if_else(
+      sum(!is.na(c_across(all_of(global_positive_items)))) >=
+        ceiling(length(global_positive_items) * 0.5),
+      mean(c_across(all_of(global_positive_items)), na.rm = TRUE),
+      NA_real_
+    ),
+    global_negative_expectancy_t2 = if_else(
+      sum(!is.na(c_across(all_of(global_negative_items)))) >=
+        ceiling(length(global_negative_items) * 0.5),
+      mean(c_across(all_of(global_negative_items)), na.rm = TRUE),
+      NA_real_
+    )
+  ) %>%
+  ungroup() %>%
+  select(src_subject_id, global_positive_expectancy_t2, global_negative_expectancy_t2)
+
+cat("T2 expectancy controls created:", nrow(t2_expectancy_scored), "participants\n")
+```
+
+```{r extract-income}
+cat("=== Extracting Household Income ===\n")
+
+# Household income is an ordinal variable (1-10, higher = more income)
+# Used as a socioeconomic status (SES) control
+baseline_income <- demo_data %>%
+  filter(eventname == "baseline_year_1_arm_1") %>%
+  select(src_subject_id, demo_comb_income_v2) %>%
+  rename(household_income = demo_comb_income_v2) %>%
+  mutate(income_numeric = as.numeric(household_income))
+
+cat("Income range:", min(baseline_income$income_numeric, na.rm = TRUE),
+    "to", max(baseline_income$income_numeric, na.rm = TRUE), "\n")
+```
+
+```{r merge-and-clean}
+cat("=== Merging All Control Variables ===\n")
+
+final_control_variables <- baseline_demo %>%
+  left_join(baseline_site,       by = "src_subject_id") %>%
+  left_join(t4_age,              by = "src_subject_id") %>%
+  left_join(baseline_prenatal,   by = "src_subject_id") %>%
+  left_join(t2_expectancy_scored, by = "src_subject_id") %>%
+  left_join(baseline_income,     by = "src_subject_id") %>%
+
+  mutate(
+    # Sex labels (reference = Male)
+    sex = dplyr::case_when(
+      gender == 1 ~ "Male",
+      gender == 2 ~ "Female",
+      gender == 3 ~ "Other",
+      TRUE        ~ NA_character_
+    ),
+
+    # Race/ethnicity labels
+    race_ethnicity = dplyr::case_when(
+      ethnicity == 1 ~ "White",
+      ethnicity == 2 ~ "Black",
+      ethnicity == 3 ~ "Hispanic",
+      ethnicity == 4 ~ "Asian",
+      ethnicity == 5 ~ "Other/Mixed",
+      TRUE           ~ NA_character_
+    )
+  ) %>%
+
+  select(src_subject_id,
+         age_t4_years,
+         sex,
+         race_ethnicity,
+         site_id,
+         family_id,
+         prenatal_substance,
+         global_positive_expectancy_t2,
+         global_negative_expectancy_t2,
+         income_numeric)
+
+cat("Final control variables dataset:", nrow(final_control_variables), "participants\n")
+cat("Variables included:\n")
+print(names(final_control_variables))
+```
+
+```{r save-output}
+write_csv(final_control_variables, "abcd_updated_control_variables.csv")
+cat("Saved: abcd_updated_control_variables.csv\n")
+cat("Proceed to 03_smri.Rmd\n")
+```
